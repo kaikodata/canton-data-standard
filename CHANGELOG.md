@@ -1,7 +1,74 @@
 # Changelog
 
 Notable changes to the Canton Data Standard packages, newest first. All packages
-share one version line while the standard is pre-release.
+share one version line while the standard is pre-release, except that a package
+whose source is unchanged keeps its previous version, and so its identity.
+
+## [0.4.0] — Unreleased
+
+### Added
+
+- `canton-data-standard-codecs` — codec id `v3-datapoint-hash`
+  (`v3DataPointHashCodecId`): a distributor signs the envelope's root hash
+  under a variant tagged with the codec id,
+  `sha256("v3-datapoint-hash|1|<root>")`, instead of the bare root. A signature
+  made under a v3 key can no longer be presented as one made in another
+  protocol under the same key, or the reverse, unless that protocol signs a
+  32-byte digest its caller supplies: the tag is in the hash's input, not in
+  the signed bytes. The root hash is computed as
+  before. Pinned by new golden vectors, and by a signature fixture from the
+  Python reference signer. Off-ledger signers must implement the tag before
+  publishing a key under the new id.
+- `canton-data-standard-codecs` — `DataStandard.Codecs.Envelope.signingHash`,
+  the hash a signature under a given codec id commits to (`None` for a codec
+  the package does not implement), and `signingHashOfRoot`, the same from a
+  root hash alone, which re-verifies stored evidence from its `canonicalHash`
+  and the key's codec id.
+
+### Changed
+
+- `canton-data-standard-codecs` — **breaking:** `dataPointHashCodecId` is
+  removed, replaced by `v2DataPointHashCodecId` (`"v2-datapoint-hash"`, the
+  value it held) and `v3DataPointHashCodecId` (`"v3-datapoint-hash"`). Code
+  that publishes a key fails to compile until it names the codec its signer
+  implements: a signer that signs the bare root keeps `v2DataPointHashCodecId`,
+  and moves to `v3DataPointHashCodecId` only together with its signer.
+- `canton-data-standard-codecs` — `verifyDataPoint` verifies both codec ids
+  during the transition, chosen by the key's `payloadCodec`: a
+  `v2-datapoint-hash` key still verifies its bare-root signatures, and a
+  signature over the bare root fails under a `v3-datapoint-hash` key
+  (`"invalid signature"`). Any other codec is still `"unsupported payload
+  codec"`. Domain separation therefore holds only for keys a distributor
+  publishes under v3: a consumer that requires it checks
+  `kv.payloadCodec == v3DataPointHashCodecId` before verifying, or pins the
+  codec through `verifyDataPointWith`.
+- `canton-data-standard-codecs` — **breaking:** `verifyDataPointWith` takes the
+  key's codec id after the public key, since a caller that pins the key also
+  pins what it signs, and checks it first (`"unsupported payload codec"`).
+- `VerifiedDataPoint.canonicalHash` stays the payload's structural root hash
+  under both codecs, so it is the same join key for the same payload whichever
+  codec signed it. It does not name the codec: evidence kept for re-verifying
+  later stores the key's `payloadCodec` beside the
+  `canonicalHash`/`signature`/`publicKey` triple, as
+  `examples/distributor-key-consumer`'s `SignedQuoteTradeSettlement` now does.
+- Only `canton-data-standard-codecs` and the examples and tests move to 0.4.0.
+  `canton-data-standard-utils-v1`, `canton-data-standard-datapoint-v1` and
+  `canton-data-standard-distributor-key-v1` keep their 0.3.0 identity: their
+  sources are unchanged, so `PublishedDataPoint` and `DistributorKey`
+  contracts built on 0.3.0 stay readable by consumers depending on codecs
+  0.4.0, and producers and consumers do not have to upgrade together.
+
+### Deprecated
+
+- `canton-data-standard-codecs` — `v2-datapoint-hash` is deprecated.
+  `verifyDataPoint` and `verifyDataPointWith` accept it through 0.4.x and
+  refuse it from 0.5.0 (`"unsupported payload codec"`). `signingHashOfRoot`
+  keeps answering for it after that, so evidence signed under v2 stays
+  re-verifiable. Removing it from verification protects only consumers built
+  on 0.5.0: a consumer built on any earlier release accepts bare-root
+  signatures for as long as a v2 key is trusted. Distributors should therefore
+  publish a fresh key under `v3-datapoint-hash` and archive their v2 keys
+  without waiting for 0.5.0.
 
 ## [0.3.0] — 2026-11-05
 

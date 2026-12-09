@@ -120,9 +120,9 @@ valuesToQuote values = do
         _ -> wrongType key
 
 -- | The envelope a distributor signs to deliver a quote over the pull path: an
--- ordinary `SignedDataPoint` at the quote schema. `hashSignedDataPoint` hashes
--- it and `verifyDataPoint` checks it, so the quote path adds no codec id and no
--- second envelope to implement off-ledger.
+-- ordinary `SignedDataPoint` at the quote schema. `signingHash` gives the hash
+-- a distributor signs over it and `verifyDataPoint` checks it, so the quote path
+-- adds no codec id and no second envelope to implement off-ledger.
 signedQuote : Time -> Time -> Quote -> SignedDataPoint
 signedQuote publishedAt expiresAt q = SignedDataPoint with
   publishedAt

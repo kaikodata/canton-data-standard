@@ -7,18 +7,20 @@
 -- envelope of its own, and no alpha-crypto flag in the consumer's package.
 --
 -- The failure paths cover both sides of the split: the library's own messages
--- (`"invalid signature"`, `"payload expired"`, `"unsupported payload codec"`)
--- propagate out of the consumer's choice unchanged, while
--- `"untrusted distributor"`, `"feed mismatch"` and `"quote too stale"` are
--- checks the standard leaves to the consumer by design.
+-- (`"invalid signature"`, `"payload expired"`) propagate out of the consumer's
+-- choice unchanged, while `"untrusted distributor"`, `"key not
+-- domain-separated"`, `"feed mismatch"` and `"quote too stale"` are checks the
+-- standard leaves to the consumer by design.
 module Test.DistributorKeyExampleTest where
 
 import DA.Assert ((===))
-import DA.Optional (isNone)
+import DA.Crypto.Text (secp256k1)
+import DA.Optional (fromSome, isNone)
 import DA.Time (RelTime, addRelTime, hours, minutes)
 import Daml.Script
 
-import DataStandard.Codecs.Envelope (dataPointHashCodecId, hashSignedDataPoint)
+import DataStandard.Codecs.Envelope (hashSignedDataPoint, signingHash, signingHashOfRoot, v2DataPointHashCodecId, v3DataPointHashCodecId)
+import DataStandard.Codecs.StructuralHash (Hash(..))
 import DataStandard.Codecs.Quote (Quote(..), signedQuote)
 import DataStandard.DistributorKeyV1 (DistributorKey)
 import DataStandard.Utils (SignedDataPoint)
@@ -40,7 +42,7 @@ data ExampleFixture = ExampleFixture with
     disc : Disclosure
 
 setupExample : Script ExampleFixture
-setupExample = setupExampleWith dataPointHashCodecId
+setupExample = setupExampleWith v3DataPointHashCodecId
 
 -- | As `setupExample`, publishing the key under a caller-chosen codec id so a test
 -- can pin the codec-mismatch path.
@@ -68,9 +70,14 @@ livePayload now = signedQuote now (addRelTime now (hours 1)) Quote with
   price = 65000.0
   priceTime = addRelTime now (minutes (-1))
 
+-- | Sign a payload as the distributor's off-ledger signer does under the key's
+-- `v3-datapoint-hash` codec: ECDSA over the domain-separated signing hash.
 signQuote : Text -> SignedDataPoint -> Script Text
 signQuote privateKey payload =
-  secp256k1sign privateKey (hashSignedDataPoint payload).value
+  secp256k1sign privateKey (v3SigningHash payload)
+
+v3SigningHash : SignedDataPoint -> Text
+v3SigningHash payload = (fromSome (signingHash v3DataPointHashCodecId payload)).value
 
 -- | An offer from the fixture's seller to its buyer, pinning the fixture's
 -- distributor and key.
@@ -112,11 +119,16 @@ testSignedQuoteTradeSettles = do
   s.publishedAt === payload.publishedAt
   s.verifiedAt === now
   s.expiresAt === payload.expiresAt
-  -- The evidence triple: enough to re-verify the price off-ledger later, with no
-  -- dependency on the key contract still being active.
+  -- The evidence: enough to re-verify the price off-ledger later, with no
+  -- dependency on the key contract still being active. `canonicalHash` is the
+  -- root hash, and the codec names the hash the signature covers over it.
   s.canonicalHash === (hashSignedDataPoint payload).value
+  s.payloadCodec === v3DataPointHashCodecId
   s.signature === sig
   s.publicKey === f.keyPair.publicKey
+  let signedOver = fromSome (signingHashOfRoot s.payloadCodec (Hash s.canonicalHash))
+  signedOver.value === v3SigningHash payload
+  secp256k1 s.signature signedOver.value s.publicKey === True
 
 -- A verification leaves the key publication untouched, because it reads through a
 -- nonconsuming choice. One contract therefore serves unlimited settlements with
@@ -317,9 +329,25 @@ testExpiredPayloadRejected = do
     (exerciseCmd offerCid AcceptSignedQuoteTrade with payload, signature = sig)
     "payload expired"
 
--- A key published for a product's own envelope does not verify the standard's
--- payloads, even though the key itself is genuine and the signature is over a
--- real payload hash.
+-- A consumer gate on top of the library: `verifyDataPoint` still accepts a
+-- `v2-datapoint-hash` key during the transition, but this consumer requires
+-- domain separation, so a genuine v2 key with a valid bare-root signature is
+-- refused before verification runs.
+testV2KeyRejected : Script ()
+testV2KeyRejected = do
+  f <- setupExampleWith v2DataPointHashCodecId
+  now <- getTime
+  let payload = livePayload now
+  sig <- secp256k1sign f.keyPair.privateKey (fromSome (signingHash v2DataPointHashCodecId payload)).value
+  offerCid <- createOffer f
+  submitFailsWith f.buyer f.disc
+    (exerciseCmd offerCid AcceptSignedQuoteTrade with payload, signature = sig)
+    "key not domain-separated"
+
+-- The same gate refuses a key published for a product's own envelope, even
+-- though the key itself is genuine. The library would refuse it too
+-- (`"unsupported payload codec"`, pinned in `Test.VerifyDataPointTest`), but the
+-- consumer's own check runs first.
 testCodecMismatchRejected : Script ()
 testCodecMismatchRejected = do
   f <- setupExampleWith "some-product-codec"
@@ -329,7 +357,7 @@ testCodecMismatchRejected = do
   offerCid <- createOffer f
   submitFailsWith f.buyer f.disc
     (exerciseCmd offerCid AcceptSignedQuoteTrade with payload, signature = sig)
-    "unsupported payload codec"
+    "key not domain-separated"
 
 -- The seller can withdraw an offer the buyer has not accepted.
 testSellerCancelsOffer : Script ()

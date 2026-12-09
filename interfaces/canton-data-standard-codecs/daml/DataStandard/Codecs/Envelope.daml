@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- | The signed envelope: what a distributor's signature commits to, and the
--- codec id naming that envelope on a `DistributorKeyView`.
+-- codec ids naming it on a `DistributorKeyView`.
 --
 -- There is one envelope, because there is one payload shape. A price quote is a
 -- data point carrying three fields (`DataStandard.Codecs.Quote`), so it is
@@ -14,24 +14,48 @@
 -- commits to the validity window (`publishedAt`, `expiresAt`), which is what
 -- makes `expiresAt` a signed replay bound rather than a hint a replayer could
 -- edit, and to `schemaVersion`, since a payload's meaning depends on it.
+--
+-- Two codec ids sign that same root hash. `v3-datapoint-hash` signs it inside a
+-- variant tagged with the codec id. The tag is part of the hash's input, not of
+-- the 32 bytes the key signs, so what it separates is preimages: a v3 signature
+-- is not a v2 signature, and it cannot be presented as one made in another
+-- protocol under the same key, or the reverse, as long as that protocol never
+-- hashes a string starting with this tag. It gives no protection against a
+-- protocol that signs a 32-byte digest its caller supplies, since a caller can
+-- hand it a v3 signing hash; a key published under v3 must not also serve one.
+-- `v2-datapoint-hash` signs the bare root and is still verified during the
+-- transition. Each id has its own name, and neither is "the" codec,
+-- so code that publishes a key states which one its signer implements.
 module DataStandard.Codecs.Envelope
-  ( dataPointHashCodecId
+  ( v3DataPointHashCodecId
+  , v2DataPointHashCodecId
   , hashSignedDataPoint
+  , signingHash
+  , signingHashOfRoot
   ) where
 
-import DataStandard.Codecs.StructuralHash (Hash, Hashable(hash), hashRecord)
+import DataStandard.Codecs.StructuralHash (Hash, Hashable(hash), hashRecord, hashVariant)
 import DataStandard.Utils (AnyValue(..), SignedDataPoint)
 
--- | The data point envelope's id, as advertised on a
--- `DistributorKeyView.payloadCodec`. A key naming it signs payloads hashed by
--- `hashSignedDataPoint`, quotes included.
-dataPointHashCodecId : Text
-dataPointHashCodecId = "v2-datapoint-hash"
+-- | The domain-separated envelope's id, as advertised on a
+-- `DistributorKeyView.payloadCodec`, and the one a new key should publish. A
+-- key naming it signs `signingHash v3DataPointHashCodecId`, the root hash under
+-- a variant tagged `"v3-datapoint-hash"`, quotes included.
+v3DataPointHashCodecId : Text
+v3DataPointHashCodecId = "v3-datapoint-hash"
 
--- | The hash a signature commits to: a 4-field record of the validity window,
--- the schema version and the payload. The payload goes through the tagged
+-- | The bare-root envelope's id, still verified during the transition. A key
+-- naming it signs the root hash itself, with no domain separation. It is the
+-- value `dataPointHashCodecId` held up to 0.3.0.
+v2DataPointHashCodecId : Text
+v2DataPointHashCodecId = "v2-datapoint-hash"
+
+-- | The envelope's root hash: a 4-field record of the validity window, the
+-- schema version and the payload. The payload goes through the tagged
 -- `AnyValue` path as a map node, so its field names, value types and nesting
--- are all part of the hash.
+-- are all part of the hash. Both codecs compute it alike, and it is what a
+-- verified result reports as its `canonicalHash`; the codecs differ only in
+-- what they sign over it (`signingHash`).
 hashSignedDataPoint : SignedDataPoint -> Hash
 hashSignedDataPoint p = hashRecord
   [ hash p.publishedAt
@@ -39,3 +63,22 @@ hashSignedDataPoint p = hashRecord
   , hash p.schemaVersion
   , hash (AVMap p.values)
   ]
+
+-- | The hash a signature under the given codec commits to, or `None` for a
+-- codec this package does not implement. This is the value an off-ledger
+-- signer signs: `signingHashOfRoot` over `hashSignedDataPoint`.
+signingHash : Text -> SignedDataPoint -> Optional Hash
+signingHash codecId p = signingHashOfRoot codecId (hashSignedDataPoint p)
+
+-- | The hash a signature under the given codec commits to, from the envelope's
+-- root hash alone, or `None` for a codec this package does not implement.
+-- Under `v3-datapoint-hash` it is `sha256("v3-datapoint-hash|1|<root>")`, the
+-- root as the one field of a variant tagged with the codec id; under
+-- `v2-datapoint-hash` it is the root itself. With a verified result's
+-- `canonicalHash` and the key's codec id, it recovers the hash its `signature`
+-- re-verifies over.
+signingHashOfRoot : Text -> Hash -> Optional Hash
+signingHashOfRoot codecId root
+  | codecId == v3DataPointHashCodecId = Some (hashVariant v3DataPointHashCodecId [root])
+  | codecId == v2DataPointHashCodecId = Some root
+  | otherwise = None

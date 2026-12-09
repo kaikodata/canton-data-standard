@@ -1,7 +1,7 @@
 sdk-version: 3.4.11
 name: datapoint-consumer-example
 source: daml
-version: 0.3.0
+version: 0.4.0
 dependencies:
   - daml-prim
   - daml-stdlib

@@ -206,9 +206,28 @@ case verifyDataPoint kv now payload signature of
 
 `verifyDataPoint` checks the key's advertised codec id, the signed validity
 window (`"published after expiry"`, `"payload expired"`) and the secp256k1
-signature over the payload's structural hash, then returns a `VerifiedDataPoint`:
-the authenticated payload plus the evidence triple
-`canonicalHash`/`signature`/`publicKey`. It takes the verified `distributor`
+signature over the signing hash that codec names for the payload, then returns
+a `VerifiedDataPoint`: the authenticated payload plus the evidence triple
+`canonicalHash`/`signature`/`publicKey`. The codec id chooses the hash the
+signature is checked over: `v3-datapoint-hash` signs the root hash under a
+domain-separating tag, and `v2-datapoint-hash`, still accepted during the
+transition, signs the bare root. Any other codec is refused
+(`"unsupported payload codec"`).
+
+Both codecs verify, so domain separation is what the distributor's key
+advertises, not something the signature proves on its own. If you require it,
+refuse a key that does not advertise v3 before verifying:
+
+```daml
+assertMsg "key not domain-separated" (kv.payloadCodec == v3DataPointHashCodecId)
+```
+
+`canonicalHash` is the payload's structural root hash under either codec, so
+the same payload has the same join key whichever codec signed it. It does not
+name the codec, so evidence you keep for re-verifying later stores
+`kv.payloadCodec` beside the triple;
+`DataStandard.Codecs.Envelope.signingHashOfRoot` then gives the hash the
+signature covers. It takes the verified `distributor`
 from the key's view rather than from the payload, and returns `Either Text`, so
 you decide whether a failure aborts the transaction. Verification runs inside
 your transaction and every validating participant re-executes it, exactly as it
@@ -240,7 +259,8 @@ consumer is
 
 Paying for pulled data and durable verification receipts are product features of
 the distributor you buy from, not part of the standard. The evidence triple is
-what such a receipt pins, with `canonicalHash` as the join key — a contract id
+what such a receipt pins, with the key's codec id, and `canonicalHash` is the
+join key — a contract id
 will not do, since refreshing a publication changes it.
 
 ## Reading at scale

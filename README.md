@@ -43,7 +43,7 @@ quotes, rather than a type frozen into an interface package for good.
 | `interfaces/canton-data-standard-utils-v1` | `canton-data-standard-utils-v1` | Shared data types: `AnyValue`/`Values`, `Metadata`, and the signed and verified payload records (`SignedDataPoint`, `VerifiedDataPoint`). Data-only, so it evolves through smart-contract upgrades. Its `Metadata` and `InstrumentId` mirror the Canton Token Standard's types instead of importing them, which keeps the standard free of that dependency. `AnyValue` is modelled on the token standard's `Splice.Api.Token.MetadataV1.AnyValue` but is its own closed set: it adds `AVInstrumentId` and `AVNull`, and has no `RelTime` or contract id, so converting between the two is partial in both directions. |
 | `interfaces/canton-data-standard-datapoint-v1` | `canton-data-standard-datapoint-v1` | The `PublishedDataPoint` interface: `values`, `publishedAt`, `schemaVersion`, `metadata`. |
 | `interfaces/canton-data-standard-distributor-key-v1` | `canton-data-standard-distributor-key-v1` | The `DistributorKey` interface: a distributor's secp256k1 public key, its hash and signature methods, and the payload codec its signatures cover. |
-| `interfaces/canton-data-standard-codecs` | `canton-data-standard-codecs` | The utility library, and the only executable code in the standard: the structural hash, the signed envelope (`v2-datapoint-hash`), `verifyDataPoint`, and the `Quote` record with its `Values` codec. Implementor-facing throughout: no interface package depends on it, so nothing here is frozen by an interface's inability to upgrade. Only the verify functions touch the alpha crypto builtins; hashing uses the stable `DA.Text.sha256`. |
+| `interfaces/canton-data-standard-codecs` | `canton-data-standard-codecs` | The utility library, and the only executable code in the standard: the structural hash, the signed envelope (`v3-datapoint-hash`, and `v2-datapoint-hash` during the transition), `verifyDataPoint`, and the `Quote` record with its `Values` codec. Implementor-facing throughout: no interface package depends on it, so nothing here is frozen by an interface's inability to upgrade. Only the verify functions touch the alpha crypto builtins; hashing uses the stable `DA.Text.sha256`. |
 
 `examples/` holds a reference producer and consumer for each path
 (`datapoint-*` for a payload read field by field, `quote-*` for the same
@@ -105,7 +105,10 @@ make ci             # headers-check, build, validate, test and dars-check
    utility package are upgrade-compatible; fixes ship as ordinary version
    bumps. Everything that is convenience rather than contract lives there for
    that reason, `Quote` included. The signed encoding is versioned separately by
-   codec id (`v2-datapoint-hash`), advertised on the `DistributorKey` view.
+   codec id (`v3-datapoint-hash`), advertised on the `DistributorKey` view.
+   The codec id is also the domain-separation tag inside the signed hash's
+   input, so a signature is bound to the codec it was made for. A key that also
+   signs caller-supplied digests for another protocol loses that binding.
 
 ## License
 

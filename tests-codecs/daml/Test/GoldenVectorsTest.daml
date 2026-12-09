@@ -15,14 +15,17 @@ module Test.GoldenVectorsTest where
 
 import DA.Assert ((===))
 import DA.Date (Month(..), date)
+import DA.Optional (fromSome)
 import qualified DA.Text as T
 import qualified DA.TextMap as TM
 import DA.Time (addRelTime, milliseconds)
 import Daml.Script
 
-import DataStandard.Codecs.Envelope (hashSignedDataPoint)
+import DataStandard.Codecs.Envelope
+  ( hashSignedDataPoint, signingHash, v2DataPointHashCodecId, v3DataPointHashCodecId )
 import DataStandard.Codecs.Quote (Quote(..), quoteSchemaVersion, signedQuote)
-import DataStandard.Codecs.StructuralHash (Hashable(hash), dateToDays, epoch, timeToMillis)
+import DataStandard.Codecs.StructuralHash
+  ( Hash(..), Hashable(hash), dateToDays, epoch, hashText, timeToMillis )
 import DataStandard.Utils (AnyValue(..), InstrumentId(..), SignedDataPoint(..))
 
 -- | 2026-01-15T12:30:45Z, the envelope vectors' publication instant. Built from
@@ -219,3 +222,41 @@ testGoldenQuoteEnvelopeGoFixture = do
         priceTime = fromMillis 1717000004500
       payload = signedQuote (fromMillis 1717000005000) (fromMillis 1717000605000) quote
   (hashSignedDataPoint payload).value === goFixtureQuoteHash
+
+-- | The `v3-datapoint-hash` signing hash of the Go signer's fixture values: the
+-- vector the Go signer targets once it signs under the current codec.
+goFixtureQuoteV3Hash : Text
+goFixtureQuoteV3Hash = "aef8fe28af44196e519a1225a3e24fe78d8e5002d19bba358d1272e604eeee19"
+
+-- | The two codec ids, pinned: each is part of what its signatures commit to, the
+-- v3 one as the tag inside the signed hash itself.
+testGoldenCodecIds : Script ()
+testGoldenCodecIds = do
+  v3DataPointHashCodecId === "v3-datapoint-hash"
+  v2DataPointHashCodecId === "v2-datapoint-hash"
+
+-- | The `v3-datapoint-hash` signing hashes over the three envelope vectors above:
+-- each envelope's root hash as the one field of a variant tagged with the codec
+-- id. The first preimage is spelled out, so a signer outside Daml has the exact
+-- string it hashes. Under `v2-datapoint-hash` the signing hash is the root
+-- itself.
+testGoldenV3SigningHashes : Script ()
+testGoldenV3SigningHashes = do
+  let signed codecId p = (fromSome (signingHash codecId p)).value
+      dataPoint = SignedDataPoint with
+        publishedAt = t0
+        expiresAt = t1
+        schemaVersion = "1.0.0"
+        values = TM.fromList [("feedId", AVText "EUR/USD"), ("rate", AVDecimal 1.0875)]
+      quote = signedQuote t0 t1 Quote with feedId = "BTC/USD", price = 65000.0, priceTime = t0
+      goQuote = signedQuote (fromMillis 1717000005000) (fromMillis 1717000605000) Quote with
+        feedId = "KK_RFR_EURUSD"
+        price = 1.0825
+        priceTime = fromMillis 1717000004500
+  hashText "v3-datapoint-hash|1|1ac5fa4ba0227c3e348464699c40b5f313ffbae4c12943e544d2e44d176b575c"
+    === Hash "b81bda0fad76fa031814ca34a83e274f8f16cef471a219e98c18cd637c077b34"
+  signed v3DataPointHashCodecId dataPoint === "b81bda0fad76fa031814ca34a83e274f8f16cef471a219e98c18cd637c077b34"
+  signed v3DataPointHashCodecId quote === "15332e6bc28c28f289a13e8c46c2117a095e1f9b7d24b212d75a3ec36fa008c2"
+  signed v3DataPointHashCodecId goQuote === goFixtureQuoteV3Hash
+  signed v2DataPointHashCodecId dataPoint === "1ac5fa4ba0227c3e348464699c40b5f313ffbae4c12943e544d2e44d176b575c"
+  signed v2DataPointHashCodecId goQuote === goFixtureQuoteHash

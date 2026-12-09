@@ -4,21 +4,28 @@
 -- | The cross-language signer path: signatures produced entirely outside Daml
 -- verify through this library, unchanged. Every other crypto test signs with
 -- Daml Script's helpers, which says nothing about a third-party signer. Here
--- both the hash and the ECDSA signature come from elsewhere: the data point
--- fixture from a Python reference (pyca/cryptography) over the normative
--- `gvEnvelope` payload, the quote fixture from the Go signer in
--- `pkg/cantonpulloracle` over `goFixtureQuoteHash`, both with RFC 6979 nonces.
+-- both the hash and the ECDSA signature come from elsewhere, all with RFC 6979
+-- nonces:
+--
+-- * two data point fixtures from a Python reference (pyca/cryptography) over the
+--   normative `gvEnvelope` payload, one under each codec: `v3-datapoint-hash`
+--   over the domain-separated signing hash, `v2-datapoint-hash` over the bare
+--   root hash;
+-- * a quote fixture from the Go signer in `pkg/cantonpulloracle` over
+--   `goFixtureQuoteHash`, under `v2-datapoint-hash`.
 --
 -- No constant below may be regenerated to make a test pass: a failure means
 -- this library has diverged from the scheme the fixtures were made under.
 module Test.ExternalSignerTest where
 
 import DA.Assert ((===))
+import DA.Optional (fromSome)
 import qualified DA.TextMap as TM
 import DA.Time (addRelTime, milliseconds)
 import Daml.Script
 
-import DataStandard.Codecs.Envelope (hashSignedDataPoint)
+import DataStandard.Codecs.Envelope
+  ( hashSignedDataPoint, signingHash, v2DataPointHashCodecId, v3DataPointHashCodecId )
 import DataStandard.Codecs.Quote (Quote(..), signedQuote, verifiedQuote)
 import DataStandard.Codecs.StructuralHash (epoch)
 import DataStandard.Codecs.Verify (verifyDataPointWith)
@@ -42,7 +49,8 @@ pythonPayload = SignedDataPoint with
   schemaVersion = "1.0.0"
   values = TM.fromList [("feedId", AVText "EUR/USD"), ("rate", AVDecimal 1.0875)]
 
--- | `gvEnvelope`: the root hash the Python implementation computed independently.
+-- | `gvEnvelope`: the root hash the Python implementation computed independently,
+-- and the `v2-datapoint-hash` signing hash.
 pythonPayloadHash : Text
 pythonPayloadHash = "1ac5fa4ba0227c3e348464699c40b5f313ffbae4c12943e544d2e44d176b575c"
 
@@ -51,8 +59,8 @@ pythonPayloadHash = "1ac5fa4ba0227c3e348464699c40b5f313ffbae4c12943e544d2e44d176
 pythonPubKey : Text
 pythonPubKey = "3056301006072a8648ce3d020106052b8104000a034200041c05f66cb995dcfb3742bc22dcd7f48d2c8cdbb1314fc8a6eec55120708ac667651e2db08cc4924d42e99cdf9d1544c86b30b13a31e1c824dce2c7af9f58e12d"
 
--- | Produced by the Python reference signer: ECDSA over sha256 of the root hash's
--- bytes, DER-encoded and hex-encoded.
+-- | Produced by the Python reference signer under `v2-datapoint-hash`: ECDSA over
+-- sha256 of the bare root hash's bytes, DER-encoded and hex-encoded.
 pythonSig : Text
 pythonSig = "3046022100c3360531fcaefdadd486dc094fa870dbb35c1d34643124b8e33cd9bae8f6312f022100e64a75f6e13a1060b4a850b3395a1ad0e080015dcfd7f9e6212b444c1fa34e69"
 
@@ -78,7 +86,7 @@ testExternalHashesAgree =
 testPythonSignatureVerifies : Script ()
 testPythonSignatureVerifies = do
   distributor <- allocateParty "PythonDistributor"
-  v <- expectRight (verifyDataPointWith distributor pythonPubKey t0 pythonPayload pythonSig)
+  v <- expectRight (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId t0 pythonPayload pythonSig)
   v.distributor === distributor
   v.schemaVersion === "1.0.0"
   TM.lookup "rate" v.values === Some (AVDecimal 1.0875)
@@ -92,7 +100,7 @@ testPythonSignatureBoundToPayload : Script ()
 testPythonSignatureBoundToPayload = do
   distributor <- allocateParty "PythonDistributor"
   let check payload = expectLeft "invalid signature"
-        (verifyDataPointWith distributor pythonPubKey t0 payload pythonSig)
+        (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId t0 payload pythonSig)
   check (pythonPayload with values = TM.insert "rate" (AVDecimal 1.0876) pythonPayload.values)
   check (pythonPayload with schemaVersion = "1.0.1")
   check (pythonPayload with expiresAt = addRelTime t1 (milliseconds 1000))
@@ -105,9 +113,9 @@ testForeignSignatureRejected = do
   other <- secp256k1generatekeypair
   otherSig <- secp256k1sign other.privateKey pythonPayloadHash
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor pythonPubKey t0 pythonPayload otherSig)
+    (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId t0 pythonPayload otherSig)
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor other.publicKey t0 pythonPayload pythonSig)
+    (verifyDataPointWith distributor other.publicKey v2DataPointHashCodecId t0 pythonPayload pythonSig)
 
 -- An externally signed payload is still subject to the validity window. However
 -- good its signature is, an expired payload is refused.
@@ -115,8 +123,67 @@ testExternalSignaturesRespectExpiry : Script ()
 testExternalSignaturesRespectExpiry = do
   distributor <- allocateParty "Distributor"
   expectLeft "payload expired"
-    (verifyDataPointWith distributor pythonPubKey (addRelTime t1 (milliseconds 1))
+    (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId (addRelTime t1 (milliseconds 1))
       pythonPayload pythonSig)
+
+-- Python side, v3: the domain-separated fixture
+------------------------------------------------------------
+
+-- | The `v3-datapoint-hash` signing hash the Python implementation computed
+-- independently over `pythonPayload`: `sha256("v3-datapoint-hash|1|" <>
+-- pythonPayloadHash)`.
+pythonV3SigningHash : Text
+pythonV3SigningHash = "b81bda0fad76fa031814ca34a83e274f8f16cef471a219e98c18cd637c077b34"
+
+-- | Produced by the Python reference signer: a second secp256k1 public key, in
+-- hex DER-SPKI form, published under `v3-datapoint-hash`.
+pythonV3PubKey : Text
+pythonV3PubKey = "3056301006072a8648ce3d020106052b8104000a03420004977f01df37f35cacb5d8ee9761a9897fa874df10a2cf17bdc73c2f1b2890a45681b9cef25f94c5a4a2702a2f248bceda93d63140b368e03badde67ef983f4868"
+
+-- | Produced by the Python reference signer under `v3-datapoint-hash`: ECDSA
+-- over sha256 of `pythonV3SigningHash`'s bytes, DER-encoded and hex-encoded.
+pythonV3Sig : Text
+pythonV3Sig = "3046022100f0e27b559069d9f447bc786b6ac9baee7ab90b1efc73a35b84b6323c075ea338022100dbef754a662cf848491c4fbcfe67ff488310d9198a51851043087a525f8df299"
+
+-- The two implementations agree on the v3 signing hash before any signature is
+-- considered.
+testExternalV3HashAgrees : Script ()
+testExternalV3HashAgrees =
+  (fromSome (signingHash v3DataPointHashCodecId pythonPayload)).value === pythonV3SigningHash
+
+-- A v3 signature made entirely outside Daml verifies under a v3 key, and the
+-- result reports the root hash as its `canonicalHash`, as it does under v2.
+testPythonV3SignatureVerifies : Script ()
+testPythonV3SignatureVerifies = do
+  distributor <- allocateParty "PythonDistributor"
+  v <- expectRight
+    (verifyDataPointWith distributor pythonV3PubKey v3DataPointHashCodecId t0 pythonPayload pythonV3Sig)
+  v.distributor === distributor
+  TM.lookup "rate" v.values === Some (AVDecimal 1.0875)
+  v.canonicalHash === pythonPayloadHash
+  v.publicKey === pythonV3PubKey
+  v.signature === pythonV3Sig
+
+-- Domain separation against an external signer: the v2 fixture, a valid
+-- signature over the bare root, is refused once its key is read as a v3 key,
+-- and the v3 fixture is refused under a v2 key.
+testExternalCodecsDoNotCrossVerify : Script ()
+testExternalCodecsDoNotCrossVerify = do
+  distributor <- allocateParty "PythonDistributor"
+  expectLeft "invalid signature"
+    (verifyDataPointWith distributor pythonPubKey v3DataPointHashCodecId t0 pythonPayload pythonSig)
+  expectLeft "invalid signature"
+    (verifyDataPointWith distributor pythonV3PubKey v2DataPointHashCodecId t0 pythonPayload pythonV3Sig)
+
+-- The v3 signature stays bound to the payload it was made over.
+testPythonV3SignatureBoundToPayload : Script ()
+testPythonV3SignatureBoundToPayload = do
+  distributor <- allocateParty "PythonDistributor"
+  let check payload = expectLeft "invalid signature"
+        (verifyDataPointWith distributor pythonV3PubKey v3DataPointHashCodecId t0 payload pythonV3Sig)
+  check (pythonPayload with values = TM.insert "rate" (AVDecimal 1.0876) pythonPayload.values)
+  check (pythonPayload with schemaVersion = "1.0.1")
+  check (pythonPayload with expiresAt = addRelTime t1 (milliseconds 1000))
 
 -- Quote side: the Go fixture
 ------------------------------------------------------------
@@ -161,7 +228,7 @@ testGoHashAgrees =
 testGoQuoteSignatureVerifies : Script ()
 testGoQuoteSignatureVerifies = do
   distributor <- allocateParty "GoDistributor"
-  v <- expectRight (verifyDataPointWith distributor goSignerPubKey (fromMillis 1717000005000) goPayload goQuoteSig)
+  v <- expectRight (verifyDataPointWith distributor goSignerPubKey v2DataPointHashCodecId (fromMillis 1717000005000) goPayload goQuoteSig)
   v.distributor === distributor
   v.canonicalHash === goPayloadHash
   v.publicKey === goSignerPubKey
@@ -183,7 +250,7 @@ testGoQuoteSignatureBoundToPayload = do
         price = 1.0825
         priceTime = fromMillis 1717000004500
       check payload = expectLeft "invalid signature"
-        (verifyDataPointWith distributor goSignerPubKey t0 payload goQuoteSig)
+        (verifyDataPointWith distributor goSignerPubKey v2DataPointHashCodecId t0 payload goQuoteSig)
   check (signedQuote t0 t1 (base with price = 1.0826))
   check (signedQuote t0 t1 (base with feedId = "KK_RFR_EURCHF"))
   check (signedQuote t0 t1 (base with priceTime = addRelTime base.priceTime (milliseconds 1)))
@@ -196,6 +263,6 @@ testExternalFixturesDoNotCrossVerify : Script ()
 testExternalFixturesDoNotCrossVerify = do
   distributor <- allocateParty "Distributor"
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor pythonPubKey (fromMillis 1717000005000) goPayload goQuoteSig)
+    (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId (fromMillis 1717000005000) goPayload goQuoteSig)
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor goSignerPubKey t0 pythonPayload pythonSig)
+    (verifyDataPointWith distributor goSignerPubKey v2DataPointHashCodecId t0 pythonPayload pythonSig)

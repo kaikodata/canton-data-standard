@@ -22,38 +22,53 @@ module DataStandard.Codecs.Verify
 
 import DA.Crypto.Text (secp256k1)
 
-import DataStandard.Codecs.Envelope (dataPointHashCodecId, hashSignedDataPoint)
+import DataStandard.Codecs.Envelope (hashSignedDataPoint, signingHashOfRoot)
 import DataStandard.Codecs.StructuralHash (Hash)
 import DataStandard.DistributorKeyV1 (DistributorKeyView)
 import DataStandard.Utils (SignedDataPoint, VerifiedDataPoint(..))
 
 -- | Verify a signed data point against a distributor's published key. The key's
--- `payloadCodec` must name the envelope this package implements, so a key
--- published for another codec is refused rather than checked against the wrong
--- hash. The verified `distributor` comes from the key's view and never from the
--- payload. A quote verifies through this function like any other payload; the
--- typed value is then recovered with `DataStandard.Codecs.Quote.verifiedQuote`.
+-- `payloadCodec` chooses the hash the signature is checked over:
+-- `v3-datapoint-hash` (the root under its domain-separating tag) or
+-- `v2-datapoint-hash` (the bare root), so a signature is only ever checked
+-- against the hash its key was published for. A key published for any other
+-- codec is refused. The verified `distributor` comes from the key's view and
+-- never from the payload. A quote verifies through this function like any
+-- other payload; the typed value is then recovered with
+-- `DataStandard.Codecs.Quote.verifiedQuote`.
+--
+-- Both codecs are accepted, so a key's domain separation is whatever its
+-- distributor advertises. A consumer that requires it checks
+-- `key.payloadCodec == DataStandard.Codecs.Envelope.v3DataPointHashCodecId`
+-- before calling, or pins the codec with `verifyDataPointWith`.
 --
 -- Failures, in the order they are checked: `"unsupported payload codec"`,
 -- `"published after expiry"`, `"payload expired"`, `"invalid signature"`.
 verifyDataPoint : DistributorKeyView -> Time -> SignedDataPoint -> Text -> Either Text VerifiedDataPoint
-verifyDataPoint key now payload signature = do
-  requireCodec dataPointHashCodecId key
-  verifyDataPointWith key.distributor key.publicKey now payload signature
+verifyDataPoint key = verifyDataPointWith key.distributor key.publicKey key.payloadCodec
 
--- | Verify a signed data point against a distributor and key the caller pins
--- itself, for a caller holding the key by some means other than a
--- `DistributorKey` contract. Prefer `verifyDataPoint` when reading a published
--- key: it also checks the key was published for this envelope.
+-- | Verify a signed data point against a distributor, key and codec the caller
+-- pins itself, for a caller holding the key by some means other than a
+-- `DistributorKey` contract. The codec is pinned with the key because it is
+-- part of what the key signs: pass the id the key was published under,
+-- `DataStandard.Codecs.Envelope.v3DataPointHashCodecId` for a new key. Prefer
+-- `verifyDataPoint` when reading a published key.
 --
--- Failures, in the order they are checked: `"published after expiry"` (a window
+-- The result's `canonicalHash` is the payload's structural root hash under
+-- either codec, so it is the same join key for the same payload whichever
+-- codec signed it. Re-verifying `signature` off-ledger needs the codec too:
+-- `DataStandard.Codecs.Envelope.signingHashOfRoot` gives the hash it covers.
+--
+-- Failures, in the order they are checked: `"unsupported payload codec"` (a
+-- codec this package does not implement), `"published after expiry"` (a window
 -- ending before it begins is never live), `"payload expired"` (`now` strictly
 -- after `expiresAt`; the boundary instant is accepted), `"invalid signature"`.
-verifyDataPointWith : Party -> Text -> Time -> SignedDataPoint -> Text -> Either Text VerifiedDataPoint
-verifyDataPointWith distributor publicKey now payload signature = do
+verifyDataPointWith : Party -> Text -> Text -> Time -> SignedDataPoint -> Text -> Either Text VerifiedDataPoint
+verifyDataPointWith distributor publicKey payloadCodec now payload signature = do
   let rootHash = hashSignedDataPoint payload
+  signedHash <- requireCodec payloadCodec rootHash
   requireWindow payload.publishedAt payload.expiresAt now
-  requireSignature rootHash publicKey signature
+  requireSignature signedHash publicKey signature
   Right VerifiedDataPoint with
     distributor
     publishedAt = payload.publishedAt
@@ -63,10 +78,11 @@ verifyDataPointWith distributor publicKey now payload signature = do
     signature
     publicKey
 
--- | The key was published for the envelope this verification implements.
-requireCodec : Text -> DistributorKeyView -> Either Text ()
-requireCodec codecId key =
-  if key.payloadCodec == codecId then Right () else Left "unsupported payload codec"
+-- | The codec is one this package implements, and the hash a signature under it
+-- commits to over the given root hash.
+requireCodec : Text -> Hash -> Either Text Hash
+requireCodec payloadCodec rootHash =
+  optional (Left "unsupported payload codec") Right (signingHashOfRoot payloadCodec rootHash)
 
 -- | The signed validity window is well formed and still open at `now`.
 requireWindow : Time -> Time -> Time -> Either Text ()
@@ -75,12 +91,12 @@ requireWindow publishedAt expiresAt now
   | now > expiresAt = Left "payload expired"
   | otherwise = Right ()
 
--- | The signature is valid over the payload's root hash under the distributor's
--- key. The root hash hex is the builtin's message argument: the builtin decodes
--- it and SHA-256s the resulting bytes, so an off-ledger signer signs ECDSA over
--- the SHA-256 of the root hash's bytes.
+-- | The signature is valid over the codec's signing hash under the
+-- distributor's key. The hash hex is the builtin's message argument: the
+-- builtin decodes it and SHA-256s the resulting bytes, so an off-ledger signer
+-- signs ECDSA over the SHA-256 of the signing hash's bytes.
 requireSignature : Hash -> Text -> Text -> Either Text ()
-requireSignature rootHash publicKey signature =
-  if secp256k1 signature rootHash.value publicKey
+requireSignature signedHash publicKey signature =
+  if secp256k1 signature signedHash.value publicKey
     then Right ()
     else Left "invalid signature"

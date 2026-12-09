@@ -21,11 +21,12 @@
 module Test.VerifyQuoteTest where
 
 import DA.Assert ((===))
+import DA.Optional (fromSome)
 import qualified DA.TextMap as TM
 import DA.Time (addRelTime, milliseconds)
 import Daml.Script
 
-import DataStandard.Codecs.Envelope (dataPointHashCodecId, hashSignedDataPoint)
+import DataStandard.Codecs.Envelope (v3DataPointHashCodecId, hashSignedDataPoint, signingHash)
 import DataStandard.Codecs.Quote
   ( Quote(..), quoteSchemaVersion, quoteToValues, signedQuote, verifiedQuote )
 import DataStandard.Codecs.StructuralHash (epoch)
@@ -62,6 +63,12 @@ goldenPayload = signedQuote t0 t1 goldenQuote
 goldenPayloadHash : Text
 goldenPayloadHash = "156a45a913599d7597df9e065d9f5b3dd57b41d5910da81e148368c9061de19e"
 
+-- | The normative `v3-datapoint-hash` signing hash of `goldenPayload`: what a
+-- signature under a v3 key commits to. A verified result still reports the
+-- root hash, `goldenPayloadHash`, as its `canonicalHash`.
+goldenSigningHash : Text
+goldenSigningHash = "15332e6bc28c28f289a13e8c46c2117a095e1f9b7d24b212d75a3ec36fa008c2"
+
 -- | A distributor, a real keypair, and a signature over `goldenPayload`.
 data QuoteFixture = QuoteFixture with
     distributor : Party
@@ -75,13 +82,13 @@ setupQuote = do
   signature <- signPayload keyPair.privateKey goldenPayload
   pure QuoteFixture with distributor, keyPair, signature
 
--- | Sign a payload the way a distributor's off-ledger signer does: ECDSA over the
--- structural root hash. `secp256k1sign` treats its message argument exactly as the
--- on-ledger `secp256k1` builtin does, so a signature made here is one the builtin
--- accepts.
+-- | Sign a payload the way a distributor's off-ledger signer does under the
+-- `v3-datapoint-hash` codec: ECDSA over the domain-separated signing hash.
+-- `secp256k1sign` treats its message argument exactly as the on-ledger
+-- `secp256k1` builtin does, so a signature made here is one the builtin accepts.
 signPayload : Text -> SignedDataPoint -> Script Text
 signPayload privateKey payload =
-  secp256k1sign privateKey (hashSignedDataPoint payload).value
+  secp256k1sign privateKey (fromSome (signingHash v3DataPointHashCodecId payload)).value
 
 -- | A published key naming the standard's one envelope. A quote key is an
 -- ordinary data point key; there is no quote codec id to advertise.
@@ -91,7 +98,7 @@ quoteKeyView distributor publicKey = DistributorKeyView with
   publicKey
   signMethod = "secp256k1"
   hashMethod = "SHA-256"
-  payloadCodec = dataPointHashCodecId
+  payloadCodec = v3DataPointHashCodecId
 
 expectLeft : Text -> Either Text a -> Script ()
 expectLeft expected result = case result of
@@ -105,12 +112,12 @@ expectRight result = case result of
 
 -- The whole round trip: a valid signature verifies, the result carries the
 -- evidence triple, and the authenticated payload decodes back to the quote that
--- was signed. `canonicalHash` is the structural root hash, which is the normative
--- golden vector.
+-- was signed. `canonicalHash` is the root hash, which is the normative golden
+-- vector, whichever codec signed it.
 testVerifyQuoteHappyPath : Script ()
 testVerifyQuoteHappyPath = do
   f <- setupQuote
-  v <- expectRight (verifyDataPointWith f.distributor f.keyPair.publicKey t0 goldenPayload f.signature)
+  v <- expectRight (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 goldenPayload f.signature)
   v.distributor === f.distributor
   v.publishedAt === t0
   v.schemaVersion === quoteSchemaVersion
@@ -141,7 +148,7 @@ testTamperedPriceRejected = do
   f <- setupQuote
   let tampered = signedQuote t0 t1 (goldenQuote with price = 66000.0)
   expectLeft "invalid signature"
-    (verifyDataPointWith f.distributor f.keyPair.publicKey t0 tampered f.signature)
+    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 tampered f.signature)
 
 -- Every signed field is covered, not just the price: the feed, the observation
 -- instant and the validity window are inside the hash too.
@@ -149,7 +156,7 @@ testTamperedFeedAndWindowRejected : Script ()
 testTamperedFeedAndWindowRejected = do
   f <- setupQuote
   let check payload = expectLeft "invalid signature"
-        (verifyDataPointWith f.distributor f.keyPair.publicKey t0 payload f.signature)
+        (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 payload f.signature)
   check (signedQuote t0 t1 (goldenQuote with feedId = "ETH/USD"))
   check (signedQuote t0 t1 (goldenQuote with priceTime = addRelTime t0 (milliseconds 1)))
   check (goldenPayload with expiresAt = addRelTime t1 (milliseconds 1000))
@@ -160,7 +167,7 @@ testTamperedSchemaRejected : Script ()
 testTamperedSchemaRejected = do
   f <- setupQuote
   expectLeft "invalid signature"
-    (verifyDataPointWith f.distributor f.keyPair.publicKey t0
+    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0
       (goldenPayload with schemaVersion = "1.0.0") f.signature)
 
 -- A genuinely signed payload that is not a quote verifies and then fails to
@@ -176,14 +183,14 @@ testVerifiedNonQuoteDoesNotDecode = do
         schemaVersion = "1.0.0"
         values = TM.fromList [("feedId", AVText "EUR/USD"), ("rate", AVDecimal 1.0875)]
   signature <- signPayload keyPair.privateKey payload
-  v <- expectRight (verifyDataPointWith distributor keyPair.publicKey t0 payload signature)
+  v <- expectRight (verifyDataPointWith distributor keyPair.publicKey v3DataPointHashCodecId t0 payload signature)
   expectLeft "unexpected schema version: 1.0.0" (verifiedQuote v)
   -- And a payload at the quote schema whose values are not a quote fails on the
   -- field the codec is missing.
   let mislabelled = payload with schemaVersion = quoteSchemaVersion
   mislabelledSig <- signPayload keyPair.privateKey mislabelled
   vMislabelled <- expectRight
-    (verifyDataPointWith distributor keyPair.publicKey t0 mislabelled mislabelledSig)
+    (verifyDataPointWith distributor keyPair.publicKey v3DataPointHashCodecId t0 mislabelled mislabelledSig)
   expectLeft "missing field: price" (verifiedQuote vMislabelled)
 
 -- The validity window is closed at both ends: the expiry instant itself still
@@ -192,10 +199,10 @@ testVerifiedNonQuoteDoesNotDecode = do
 testExpiryBoundaryIsInclusive : Script ()
 testExpiryBoundaryIsInclusive = do
   f <- setupQuote
-  v <- expectRight (verifyDataPointWith f.distributor f.keyPair.publicKey t1 goldenPayload f.signature)
+  v <- expectRight (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t1 goldenPayload f.signature)
   v.canonicalHash === goldenPayloadHash
   expectLeft "payload expired"
-    (verifyDataPointWith f.distributor f.keyPair.publicKey (addRelTime t1 (milliseconds 1))
+    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId (addRelTime t1 (milliseconds 1))
       goldenPayload f.signature)
 
 -- A signature from another key does not verify: the key is what authenticates the
@@ -205,10 +212,10 @@ testWrongKeyRejected = do
   f <- setupQuote
   other <- secp256k1generatekeypair
   expectLeft "invalid signature"
-    (verifyDataPointWith f.distributor other.publicKey t0 goldenPayload f.signature)
+    (verifyDataPointWith f.distributor other.publicKey v3DataPointHashCodecId t0 goldenPayload f.signature)
   otherSig <- signPayload other.privateKey goldenPayload
   expectLeft "invalid signature"
-    (verifyDataPointWith f.distributor f.keyPair.publicKey t0 goldenPayload otherSig)
+    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 goldenPayload otherSig)
 
 -- The codec on the key is checked before anything else, so a key published for a
 -- product's own envelope is refused rather than checked against the wrong hash.
@@ -227,3 +234,4 @@ testSignedQuoteCarriesTheCodecsEncoding : Script ()
 testSignedQuoteCarriesTheCodecsEncoding = do
   goldenPayload.values === quoteToValues goldenQuote
   (hashSignedDataPoint goldenPayload).value === goldenPayloadHash
+  (fromSome (signingHash v3DataPointHashCodecId goldenPayload)).value === goldenSigningHash
