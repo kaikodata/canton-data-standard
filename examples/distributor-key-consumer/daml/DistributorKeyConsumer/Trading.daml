@@ -20,6 +20,7 @@ module DistributorKeyConsumer.Trading where
 
 import DA.Time (RelTime, subTime)
 
+import DataStandard.Codecs.Envelope (v3DataPointHashCodecId)
 import DataStandard.Codecs.Quote (Quote(..), verifiedQuote)
 import DataStandard.Codecs.Verify (verifyDataPoint)
 import DataStandard.DistributorKeyV1
@@ -60,9 +61,9 @@ template SignedQuoteTradeOffer
     -- transaction. The key is read by exercising `DistributorKey_Fetch`, not by
     -- `fetch`: disclosure grants visibility but not the authority a `fetch`
     -- needs. The gates run in order: the key belongs to the pinned distributor,
-    -- the payload verifies (codec, window, signature, with the library's
-    -- messages propagating unchanged), the authenticated payload decodes as a
-    -- quote, the feed matches, the quote is not future-dated, it prices no
+    -- the key advertises `v3-datapoint-hash`, the payload verifies (window and
+    -- signature, with the library's messages propagating unchanged), the
+    -- authenticated payload decodes as a quote, the feed matches, the quote is not future-dated, it prices no
     -- instant after its own publication, and neither its publication nor its
     -- market is older than the buyer's staleness policy.
     choice AcceptSignedQuoteTrade : ContractId SignedQuoteTradeSettlement
@@ -71,12 +72,17 @@ template SignedQuoteTradeOffer
           -- ^ The reconstructed payload the distributor signed: a quote, built
           -- by `DataStandard.Codecs.Quote.signedQuote`.
         signature : Text
-          -- ^ The distributor's signature over the payload's structural hash.
+          -- ^ The distributor's signature over the signing hash the key's
+          -- codec names for the payload.
       controller buyer
       do
         now <- getTime
         kv <- exercise keyCid DistributorKey_Fetch with actor = buyer
         assertMsg "untrusted distributor" (kv.distributor == expectedDistributor)
+        -- `verifyDataPoint` still accepts `v2-datapoint-hash` keys during the
+        -- transition. Those sign the bare root, with no domain separation, so
+        -- this consumer refuses them before verifying.
+        assertMsg "key not domain-separated" (kv.payloadCodec == v3DataPointHashCodecId)
         case verifyDataPoint kv now payload signature of
           Left err -> abort err
           Right v -> do
@@ -96,6 +102,7 @@ template SignedQuoteTradeOffer
               verifiedAt = now
               expiresAt = payload.expiresAt
               canonicalHash = v.canonicalHash
+              payloadCodec = kv.payloadCodec
               signature = v.signature
               publicKey = v.publicKey
 
@@ -103,11 +110,12 @@ template SignedQuoteTradeOffer
       controller seller
       do pure ()
 
--- | The record of a settled trade. It keeps the signed validity window and the
--- `canonicalHash`/`signature`/`publicKey` evidence, so the trade record alone
--- is enough to re-verify the price off-ledger later, without the distributor's
--- package and without the key contract still being active. `canonicalHash` is
--- the durable join key; a contract id is not, since rotation changes it.
+-- | The record of a settled trade. It keeps the signed validity window, the
+-- `canonicalHash`/`signature`/`publicKey` evidence and the key's codec, so the
+-- trade record alone is enough to re-verify the price off-ledger later,
+-- without the distributor's package and without the key contract still being
+-- active. `canonicalHash` is the durable join key; a contract id is not, since
+-- rotation changes it.
 template SignedQuoteTradeSettlement
   with
     seller : Party
@@ -130,7 +138,10 @@ template SignedQuoteTradeSettlement
       -- ^ The signed expiry the verification checked; part of the hashed
       -- envelope, so it is needed to reproduce the check.
     canonicalHash : Text
-      -- ^ The structural root hash the signature committed to.
+      -- ^ The payload's structural root hash, whichever codec signed it.
+    payloadCodec : Text
+      -- ^ The codec the key advertised. With `canonicalHash` it names the hash
+      -- `signature` covers: `DataStandard.Codecs.Envelope.signingHashOfRoot`.
     signature : Text
     publicKey : Text
   where

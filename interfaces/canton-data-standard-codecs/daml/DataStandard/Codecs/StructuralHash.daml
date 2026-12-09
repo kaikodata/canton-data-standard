@@ -46,8 +46,9 @@ import DataStandard.Utils (AnyValue(..), InstrumentId(..))
 
 -- | A structural hash: the lowercase-hex SHA-256 at the root of a value's hash
 -- tree, wrapped so it cannot be confused with the text it was computed over.
--- The root hash of a signed payload is what a distributor signs and what a
--- verified result reports as its `canonicalHash`.
+-- The root hash of a signed payload is what a verified result reports as its
+-- `canonicalHash`, and what a distributor's signature commits to, under the
+-- tag its key's codec adds (`DataStandard.Codecs.Envelope.signingHash`).
 data Hash = Hash with value : Text
   deriving (Eq, Show)
 

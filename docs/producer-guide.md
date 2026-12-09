@@ -244,17 +244,44 @@ Reads never archive it, so no number of consumers verifying concurrently can
 contend.
 
 What you sign is the structural hash of the payload, computed by
-`canton-data-standard-codecs`: `hashSignedDataPoint` over a `SignedDataPoint`
-from `utils-v1`, under the codec id `v2-datapoint-hash`. There is one envelope
-and one codec id, quotes included — `DataStandard.Codecs.Quote.signedQuote`
-builds the `SignedDataPoint` for a quote, and it is signed and verified exactly
-as any other payload is. The envelope commits to a validity window
-(`publishedAt`, `expiresAt`); `expiresAt` is the only replay bound the standard
-defines, so a captured payload and signature stop verifying once it lapses. An
-off-ledger signer needs only SHA-256, lowercase hex, string joins and the scalar
-rendering rules; the signature itself is ECDSA over the SHA-256 of the root
-hash's decoded bytes. The golden vectors in `tests-codecs` are the normative
-record of the scheme.
+`canton-data-standard-codecs`, under the codec id your key advertises. A new key
+advertises `v3-datapoint-hash` (`v3DataPointHashCodecId`). There is one
+envelope, quotes included: `DataStandard.Codecs.Quote.signedQuote` builds the
+`SignedDataPoint` for a quote, and it is signed and verified exactly as any
+other payload is. The envelope commits to a validity window (`publishedAt`,
+`expiresAt`); `expiresAt` is the only replay bound the standard defines, so a
+captured payload and signature stop verifying once it lapses.
+
+The hash you sign is `signingHash v3DataPointHashCodecId payload`: the
+envelope's root hash (`hashSignedDataPoint`) wrapped in a variant tagged with
+the codec id, `sha256("v3-datapoint-hash|1|<root>")`. The tag is domain
+separation. A signature over it cannot be presented as a signature in another
+protocol that uses the same key, or the reverse, as long as that protocol never
+hashes a string starting with this tag. A consumer can check that you publish
+under v3 from the key's advertised codec, which it cannot do for a policy of
+keeping the key dedicated. A v2 key signs the bare root and gets no such
+protection.
+
+The tag sits in the hash's input, not in the 32 bytes the key signs, so it does
+not protect against a protocol that signs any 32-byte digest its caller
+supplies: a caller could hand that protocol a v3 signing hash and get back a
+valid data point signature. Never let a key published under v3 serve such a
+protocol.
+
+An off-ledger signer needs only SHA-256, lowercase hex, string joins and the
+scalar rendering rules; the signature itself is ECDSA over the SHA-256 of the
+signing hash's decoded bytes. The golden vectors in `tests-codecs` are the
+normative record of the scheme.
+
+Keys published under the previous codec id, `v2-datapoint-hash`
+(`v2DataPointHashCodecId`, the value `dataPointHashCodecId` held up to 0.3.0),
+sign the bare root hash with no tag. They still verify during the transition,
+but a new key should advertise `v3-datapoint-hash`. The codecs package names
+each id separately and no longer has a default, so code that publishes a key
+states which codec its signer implements: change it only together with the
+signer. Moving a key between codecs is a rotation: publish the new key with the
+new codec id and archive the old one, since a signer that changed codec under a
+published key would have its signatures refused.
 
 A `SignedDataPoint` carries `publishedAt`, `expiresAt`, `schemaVersion` and
 `values` only. There is no `metadata`, because it is not signed, so the standard

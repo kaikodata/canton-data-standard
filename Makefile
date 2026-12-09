@@ -4,7 +4,14 @@
 # Build, validate and test the Data Standard packages. CI runs `make ci`;
 # the same targets are meant to be run locally during development.
 
-DAR_GLOB := interfaces/*/.daml/dist/*.dar
+# The interface DARs the current sources build, named from each package's own
+# daml.yaml. A glob over .daml/dist would also pick up DARs a previous version
+# left behind, which then fail dars-check or get upgrade-checked by mistake.
+# yaml_value prints a top-level scalar field of a daml.yaml, without surrounding
+# quotes, a trailing comment or trailing whitespace (a CR line ending included).
+yaml_value = sed -n -e '/^$(1):/!d' -e 's/^$(1):[[:space:]]*//' -e 's/[[:space:]][[:space:]]*\#.*//' -e 's/[[:space:]]*$$//' -e "s/^[\"']//" -e "s/[\"']$$//" -e p
+yaml_field = $(shell $(call yaml_value,$(1)) $(2))
+INTERFACE_DARS := $(foreach y,$(wildcard interfaces/*/daml.yaml),$(patsubst %/daml.yaml,%,$(y))/.daml/dist/$(call yaml_field,name,$(y))-$(call yaml_field,version,$(y)).dar)
 DAML_PKGS := $(shell find interfaces examples tests-fixtures tests tests-codecs tests-crypto -name daml.yaml -not -path '*/.daml/*' -exec dirname {} \;)
 
 .PHONY: build test validate lint headers-check clean ci dars dars-check upgrade-check
@@ -22,7 +29,7 @@ test:
 	cd tests-crypto && dpm test
 
 validate:
-	@for dar in $(DAR_GLOB); do dpm validate-dar "$$dar"; done
+	@set -e; for dar in $(INTERFACE_DARS); do dpm validate-dar "$$dar"; done
 
 # Lint each package from its own directory: damlc lint resolves cross-package
 # imports through that package's built database, which a single whole-tree
@@ -41,7 +48,7 @@ headers-check:
 # it is committed by hand as part of a release PR and policed by dars-check.
 dars: build
 	@mkdir -p dars
-	@cp $(DAR_GLOB) dars/
+	@cp $(INTERFACE_DARS) dars/
 	@ls -1 dars/*.dar
 
 # Prove the committed DARs are in sync with the source next to them: rebuild
@@ -49,9 +56,8 @@ dars: build
 # any source drift flips it). Fails on a missing, stale, or diverged DAR.
 dars-check:
 	@set -e; \
-	found=0; \
-	for dar in $(DAR_GLOB); do \
-	  found=1; \
+	for dar in $(INTERFACE_DARS); do \
+	  if [ ! -f "$$dar" ]; then echo "dars-check: $$dar not built, run make build"; exit 1; fi; \
 	  name=$$(basename "$$dar"); \
 	  if [ ! -f "dars/$$name" ]; then echo "dars-check: missing committed DAR dars/$$name"; exit 1; fi; \
 	  built=$$(dpm inspect-dar "$$dar" --json | jq -r .main_package_id); \
@@ -61,12 +67,11 @@ dars-check:
 	  fi; \
 	  echo "dars-check: $$name OK ($$built)"; \
 	done; \
-	if [ "$$found" = "0" ]; then echo "dars-check: no built interface DARs found, run make build"; exit 1; fi; \
 	for dar in dars/*.dar; do \
 	  name=$$(basename "$$dar"); \
-	  if ! ls interfaces/*/.daml/dist/"$$name" >/dev/null 2>&1; then \
-	    echo "dars-check: stale committed DAR $$dar has no source package"; exit 1; \
-	  fi; \
+	  case " $(notdir $(INTERFACE_DARS)) " in *" $$name "*) ;; *) \
+	    echo "dars-check: stale committed DAR $$dar has no source package"; exit 1;; \
+	  esac; \
 	done
 
 # Prove each data package is a smart-contract upgrade of its last release, with
@@ -77,7 +82,8 @@ dars-check:
 upgrade-check:
 	@set -e; for base in upgrade-baselines/*.dar; do \
 	  pkg=$$(basename "$$base" | sed -E 's/-[0-9]+\.[0-9]+\.[0-9]+\.dar$$//'); \
-	  built=$$(ls interfaces/$$pkg/.daml/dist/$$pkg-*.dar); \
+	  version=$$($(call yaml_value,version) interfaces/$$pkg/daml.yaml); \
+	  built=interfaces/$$pkg/.daml/dist/$$pkg-$$version.dar; \
 	  echo "upgrade-check: $$built against $$base"; \
 	  dpm upgrade-check --both "$$base" "$$built"; \
 	done
