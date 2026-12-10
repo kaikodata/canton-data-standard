@@ -11,18 +11,31 @@ import your package.
 ```yaml
 # daml.yaml
 data-dependencies:
-  - <path-to>/canton-data-standard-utils-v1-0.3.0.dar
-  - <path-to>/canton-data-standard-datapoint-v1-0.3.0.dar
+  - <path-to>/canton-data-standard-utils-v1-0.4.0.dar
+  - <path-to>/canton-data-standard-datapoint-v1-0.4.0.dar
+  - <path-to>/canton-data-standard-codecs-0.4.0.dar
 ```
+
+`utils-v1` holds the types and nothing else. `insertField`, `emptyMetadata` and
+the other helpers that build a payload are in `canton-data-standard-codecs`,
+module `DataStandard.Codecs.Values`.
 
 The built DARs are committed under [`dars/`](../dars), and are also attached to
 each tagged release. Building from source with `dpm build --all` produces
-identical packages, which CI proves on every run.
+identical packages, which CI proves on every run. `dars/` holds the current
+version only: the DARs of an earlier release, which your contracts published
+under it still need, are attached to that
+[GitHub release](https://github.com/kaikodata/canton-data-standard/releases).
+
+Every package in your build takes the same `canton-data-standard-codecs`
+version: each codecs version defines its own `ToAnyValue` and `FromAnyValue`
+classes, so a `ToAnyValue` instance you write against one version is not an
+instance of another.
 
 ```daml
 import qualified DA.TextMap as TM
+import DataStandard.Codecs.Values (emptyMetadata, insertField)
 import DataStandard.DataPointV1
-import DataStandard.Utils
 
 template PublishedPrice
   with

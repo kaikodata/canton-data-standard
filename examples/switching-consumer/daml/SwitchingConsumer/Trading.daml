@@ -8,8 +8,8 @@
 -- distributors in this demonstration are read by the same compiled choices.
 module SwitchingConsumer.Trading where
 
+import DataStandard.Codecs.Values (lookupField)
 import DataStandard.DataPointV1
-import DataStandard.Utils
 
 -- | An offer to trade `quantity` of `assetPair` at the price the referenced
 -- publication carries, settling only when it comes from the trusted

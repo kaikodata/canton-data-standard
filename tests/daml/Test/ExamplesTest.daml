@@ -16,7 +16,7 @@ import QuoteConsumer.Trading
 import QuoteProducer.PriceOracle
 import DataStandard.Codecs.Quote (valuesToQuote)
 import DataStandard.DataPointV1 (PublishedDataPoint)
-import DataStandard.Utils (emptyMetadata)
+import DataStandard.Codecs.Values (emptyMetadata)
 import Test.Fixtures
 import Test.Templates
 

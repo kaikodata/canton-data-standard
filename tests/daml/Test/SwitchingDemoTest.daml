@@ -16,7 +16,7 @@ import SwitchingConsumer.Trading
 import SwitchingDistributorDirect.Oracle
 import SwitchingDistributorMarketMaker.Oracle
 import DataStandard.DataPointV1 (PublishedDataPoint)
-import DataStandard.Utils (emptyMetadata)
+import DataStandard.Codecs.Values (emptyMetadata)
 import Test.Fixtures
 import Test.Templates
 

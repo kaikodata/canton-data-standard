@@ -5,6 +5,12 @@
 -- package depends on this one, as do the applications implementing or consuming
 -- those interfaces. It is data-only, so it can be smart-contract-upgraded.
 --
+-- It holds type definitions and nothing else. The code that builds and reads
+-- these types, from `insertField` and `lookupField` to the hash and signature
+-- checks, is in the `canton-data-standard-codecs` utility package
+-- (`DataStandard.Codecs.Values` for the payload helpers), where it can be fixed
+-- without changing this package.
+--
 -- Only types an interface view or an on-ledger record needs live here. A price
 -- quote is not one of them: it is a `Values` payload like any other, and the
 -- `Quote` record that makes one convenient to build and read is implementor
@@ -12,7 +18,6 @@
 module DataStandard.Utils where
 
 import DA.TextMap (TextMap)
-import qualified DA.TextMap as TM
 
 -- | The closed, recursive set of values a `Values` payload may hold: the
 -- scalars and a null, plus an ordered list and a string-keyed map, so a
@@ -58,90 +63,6 @@ data InstrumentId = InstrumentId with
 -- a feed carries, and at which types, is what the `schemaVersion` on the view
 -- exposing the payload identifies.
 type Values = TextMap AnyValue
-
--- | Conversion of a native Daml value into its `AnyValue` tag, so `insertField`
--- takes a native value without the caller naming a constructor.
-class ToAnyValue a where
-  toAny : a -> AnyValue
-
--- | Recovery of a native Daml value from its `AnyValue` tag. `None` when the
--- tag holds a different type, so asking for the wrong type never silently
--- coerces.
-class FromAnyValue a where
-  fromAny : AnyValue -> Optional a
-
-instance ToAnyValue Int where toAny = AVInt
-instance FromAnyValue Int where
-  fromAny (AVInt i) = Some i
-  fromAny _         = None
-
-instance ToAnyValue Decimal where toAny = AVDecimal
-instance FromAnyValue Decimal where
-  fromAny (AVDecimal d) = Some d
-  fromAny _             = None
-
-instance ToAnyValue Text where toAny = AVText
-instance FromAnyValue Text where
-  fromAny (AVText t) = Some t
-  fromAny _          = None
-
-instance ToAnyValue Time where toAny = AVTime
-instance FromAnyValue Time where
-  fromAny (AVTime t) = Some t
-  fromAny _          = None
-
-instance ToAnyValue Date where toAny = AVDate
-instance FromAnyValue Date where
-  fromAny (AVDate d) = Some d
-  fromAny _          = None
-
-instance ToAnyValue Bool where toAny = AVBool
-instance FromAnyValue Bool where
-  fromAny (AVBool b) = Some b
-  fromAny _          = None
-
-instance ToAnyValue Party where toAny = AVParty
-instance FromAnyValue Party where
-  fromAny (AVParty p) = Some p
-  fromAny _           = None
-
-instance ToAnyValue InstrumentId where toAny = AVInstrumentId
-instance FromAnyValue InstrumentId where
-  fromAny (AVInstrumentId i) = Some i
-  fromAny _                  = None
-
-instance ToAnyValue AnyValue where toAny = identity
-instance FromAnyValue AnyValue where fromAny = Some
-
-instance ToAnyValue a => ToAnyValue [a] where
-  toAny xs = AVList (map toAny xs)
-instance FromAnyValue a => FromAnyValue [a] where
-  fromAny (AVList xs) = sequenceOptional (map fromAny xs)
-  fromAny _           = None
-
-instance ToAnyValue a => ToAnyValue (TextMap a) where
-  toAny m =
-    let kvs  = TM.toList m
-        kvs' = map (\(k, v) -> (k, toAny v)) kvs
-    in AVMap (TM.fromList kvs')
-instance FromAnyValue a => FromAnyValue (TextMap a) where
-  fromAny (AVMap m) = traverseTextMap fromAny m
-  fromAny _         = None
-
--- | An optional value: `None` is `AVNull`, and `Some v` is `v` as it would be
--- tagged on its own, so `Optional Int` holds `AVInt` or `AVNull`. A value of
--- another type is still a failed read, never `None`.
---
--- There is one level of `Optional`: `AVNull` reads as the outer `None` of any
--- nesting, so `Some None : Optional (Optional a)` is written as `AVNull` and
--- reads back as `None`. A schema declares an optional field at `Optional a`
--- for an `a` that is not itself an `Optional`.
-instance ToAnyValue a => ToAnyValue (Optional a) where
-  toAny None     = AVNull
-  toAny (Some v) = toAny v
-instance FromAnyValue a => FromAnyValue (Optional a) where
-  fromAny AVNull = Some None
-  fromAny av     = fmap Some (fromAny av)
 
 -- | The record a consumer reconstructs and hands to `verifyDataPoint`: exactly
 -- the fields the distributor signed off-ledger. The signature travels beside
@@ -207,46 +128,3 @@ data VerifiedDataPoint = VerifiedDataPoint with
 data Metadata = Metadata with
     values : TextMap Text
   deriving (Eq, Show)
-
--- | Metadata carrying no annotations.
-emptyMetadata : Metadata
-emptyMetadata = Metadata with values = TM.empty
-
--- | Turn a list of `Optional` into an `Optional` list, yielding `None` if any element is `None`.
-sequenceOptional : [Optional a] -> Optional [a]
-sequenceOptional = foldr go (Some [])
-  where
-    go ox oacc = case (ox, oacc) of
-      (Some x, Some acc) -> Some (x :: acc)
-      _                  -> None
-
--- | Apply an `Optional`-returning function to every value of a `TextMap`, yielding `None` if any application is `None`.
-traverseTextMap : (a -> Optional b) -> TextMap a -> Optional (TextMap b)
-traverseTextMap f m =
-  let pairs = TM.toList m
-  in case sequenceOptional [ mapPair k <$> f v | (k, v) <- pairs ] of
-       Some kvs -> Some (TM.fromList kvs)
-       None     -> None
-  where
-    mapPair : Text -> b -> (Text, b)
-    mapPair k b = (k, b)
-
--- | Insert a field into a payload, tagging the native value through its
--- `ToAnyValue` instance.
-insertField : ToAnyValue v => Text -> v -> Values -> Values
-insertField key v = TM.insert key (toAny v)
-
--- | Insert an optional field in the form that leaves the key out when there is
--- no value: `Some v` is inserted as `insertField` would insert `v`, and `None`
--- removes the key. `insertField` on an `Optional` writes the other form, `None`
--- as `AVNull`. The two hash differently, so a schema fixes one per optional
--- field and a producer writes it with the matching function.
-insertOmittableField : ToAnyValue v => Text -> Optional v -> Values -> Values
-insertOmittableField key ov row = case ov of
-  None -> TM.delete key row
-  Some v -> insertField key v row
-
--- | Read a field from a payload at its expected type. `None` when the field is
--- absent or holds a different type.
-lookupField : FromAnyValue v => Text -> Values -> Optional v
-lookupField key row = fromAny =<< TM.lookup key row

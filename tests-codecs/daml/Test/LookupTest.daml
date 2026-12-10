@@ -18,8 +18,8 @@ import Daml.Script
 import DataStandard.Codecs.Lookup
   (ExpectedType, LookupError(..), lookupFieldEither, lookupOmittableFieldEither)
 import DataStandard.Codecs.StructuralHash (epoch)
-import DataStandard.Utils
-  (AnyValue(..), FromAnyValue, InstrumentId(..), Values, insertField, lookupField)
+import DataStandard.Codecs.Values (FromAnyValue, insertField, lookupField)
+import DataStandard.Utils (AnyValue(..), InstrumentId(..), Values)
 
 sampleTime : Time
 sampleTime = addRelTime epoch (milliseconds 1768480245000)

@@ -2,7 +2,8 @@
 
 Notable changes to the Canton Data Standard packages, newest first. All packages
 share one version line while the standard is pre-release, except that a package
-whose source is unchanged keeps its previous version, and so its identity.
+whose source and dependencies are unchanged keeps its previous version, and so
+its identity.
 
 ## [0.4.0] — Unreleased
 
@@ -27,6 +28,17 @@ whose source is unchanged keeps its previous version, and so its identity.
 
 ### Changed
 
+- **Breaking:** the helper code moves from `canton-data-standard-utils-v1` to
+  `canton-data-standard-codecs`, new module `DataStandard.Codecs.Values`: the
+  `ToAnyValue` and `FromAnyValue` classes and their instances, `insertField`,
+  `insertOmittableField`, `lookupField`, `emptyMetadata`, `sequenceOptional`
+  and `traverseTextMap`. Names, signatures and behaviour are unchanged, so
+  payloads and their hashes are too. `utils-v1` now holds type definitions
+  only, so a fix to a helper ships as a codecs release and never touches the
+  types every interface package depends on. Code calling a helper imports it
+  from `DataStandard.Codecs.Values` instead of `DataStandard.Utils`, and a
+  push-path producer or consumer that calls one gains a `data-dependency` on
+  `canton-data-standard-codecs`, which it did not need before.
 - `canton-data-standard-codecs` — **breaking:** `dataPointHashCodecId` is
   removed, replaced by `v2DataPointHashCodecId` (`"v2-datapoint-hash"`, the
   value it held) and `v3DataPointHashCodecId` (`"v3-datapoint-hash"`). Code
@@ -65,15 +77,42 @@ whose source is unchanged keeps its previous version, and so its identity.
   later stores the key's `payloadCodec` beside the
   `canonicalHash`/`signature`/`publicKey` triple, as
   `examples/distributor-key-consumer`'s `SignedQuoteTradeSettlement` now does.
-- Only `canton-data-standard-codecs` and the examples and tests move to 0.4.0.
-  `canton-data-standard-utils-v1`, `canton-data-standard-datapoint-v1` and
-  `canton-data-standard-distributor-key-v1` keep their 0.3.0 identity: their
-  sources are unchanged, so `PublishedDataPoint` and `DistributorKey`
+- `canton-data-standard-codecs`, `canton-data-standard-utils-v1` and
+  `canton-data-standard-datapoint-v1` move to 0.4.0, with the examples and
+  tests. `utils-v1` changes because the helpers leave it. `utils-v1` 0.4.0 is
+  a smart-contract upgrade of 0.3.0, its last release, which is now the
+  baseline `make upgrade-check` checks it against: it drops functions and
+  classes only, and no serializable type.
+- `canton-data-standard-datapoint-v1` 0.4.0 is rebuilt against utils-v1 0.4.0.
+  Its source is unchanged, but `PublishedDataPoint` gets a new package id, and
+  an interface's package id is its identity. Interfaces never upgrade, so the
+  0.3.0 and 0.4.0 `PublishedDataPoint` are two interfaces that share a name. A
+  consumer on 0.4.0 cannot fetch a data point published through 0.3.0, nor the
+  reverse: **producers and consumers must move to 0.4.0 together**, as they did
+  for 0.3.0. A producer moves by publishing a template that implements the
+  0.4.0 interface. Smart-contract upgrading never removes an
+  `interface instance`, so an upgrade of a template implementing 0.3.0 cannot
+  swap that instance for a 0.4.0 one: the 0.4.0 implementation goes in a new
+  package name, or in an upgrade that keeps both instances. A participant that
+  has the 0.3.0 DARs vetted accepts the 0.4.0 ones (`dpm upgrade-check
+  --participant` passes). This is a breaking interface change taken as a
+  version bump rather than a `-v2` package because the standard is still
+  pre-release.
+- `dars/` holds the 0.4.0 DARs only. Contracts published under 0.3.0 are read
+  with the 0.3.0 DARs, attached to the
+  [v0.3.0 release](https://github.com/kaikodata/canton-data-standard/releases/tag/v0.3.0),
+  for as long as such contracts are live.
+- `canton-data-standard-codecs` defines the `ToAnyValue` and `FromAnyValue`
+  classes, and each codecs version has its own package id, so each version
+  defines its own classes: an instance written against codecs 0.4.0 is not an
+  instance of another version's class. Every package in one build takes the
+  same codecs version.
+- `canton-data-standard-distributor-key-v1` keeps its 0.3.0 identity: its
+  source is unchanged and it does not depend on `utils-v1`, so `DistributorKey`
   contracts built on 0.3.0 stay readable by consumers depending on codecs
-  0.4.0, and producers and consumers do not have to upgrade together. The one
-  exception is a producer whose `DistributorKey` spells `signMethod` or
-  `hashMethod` other than `"secp256k1"` and `"SHA-256"`: it republishes the
-  key before its consumers move to codecs 0.4.0.
+  0.4.0. The one exception is a producer whose `DistributorKey` spells
+  `signMethod` or `hashMethod` other than `"secp256k1"` and `"SHA-256"`: it
+  republishes the key before its consumers move to codecs 0.4.0.
 
 ### Deprecated
 

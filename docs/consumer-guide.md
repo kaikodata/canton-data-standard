@@ -10,12 +10,27 @@ from any distributor:
 
 ```yaml
 data-dependencies:
-  - <path-to>/canton-data-standard-utils-v1-0.3.0.dar
-  - <path-to>/canton-data-standard-datapoint-v1-0.3.0.dar
+  - <path-to>/canton-data-standard-utils-v1-0.4.0.dar
+  - <path-to>/canton-data-standard-datapoint-v1-0.4.0.dar
+  - <path-to>/canton-data-standard-codecs-0.4.0.dar
 ```
 
+`utils-v1` holds the types. `lookupField` and the other helpers that read a
+payload are in `canton-data-standard-codecs`, module
+`DataStandard.Codecs.Values`, beside `lookupFieldEither` in
+`DataStandard.Codecs.Lookup`.
+
 Take the DARs from [`dars/`](../dars) or from a tagged release, or build them
-with `dpm build --all`.
+with `dpm build --all`. `dars/` holds the current version only. A data point
+published through an earlier release's interface is read with that release's
+DARs, attached to its
+[GitHub release](https://github.com/kaikodata/canton-data-standard/releases),
+because each version of `PublishedDataPoint` is its own interface.
+
+Every package in your build takes the same `canton-data-standard-codecs`
+version: each codecs version defines its own `ToAnyValue` and `FromAnyValue`
+classes, so an instance written against one version is not an instance of
+another.
 
 Reference publications as `ContractId PublishedDataPoint` — the interface,
 never a template — so your code never names a distributor's package. What
@@ -35,8 +50,8 @@ Read through the interface's `_Fetch` choice and extract typed fields with
 `lookupField`:
 
 ```daml
+import DataStandard.Codecs.Values (lookupField)
 import DataStandard.DataPointV1
-import DataStandard.Utils
 
 choice AcceptTrade : ContractId TradeSettlement
   controller buyer
@@ -123,8 +138,8 @@ distributor.
 
 A price quote is a `PublishedDataPoint` carrying `feedId`, `price` and
 `priceTime` under the schema `quote-1`. Instead of reading the three keys with
-`lookupField` calls of your own, take a `data-dependency` on
-`canton-data-standard-codecs` and hand the payload to `valuesToQuote`:
+`lookupField` calls of your own, hand the payload to `valuesToQuote`, from the
+same `canton-data-standard-codecs` package:
 
 ```daml
 import DataStandard.Codecs.Quote (Quote(..), quoteSchemaVersion, valuesToQuote)
