@@ -10,6 +10,7 @@ import DA.TextMap (TextMap)
 import qualified DA.TextMap as TM
 import Daml.Script
 
+import DataStandard.Codecs.Values (insertField, insertOmittableField, lookupField)
 import DataStandard.Utils
 
 testTypedFieldRoundTrips : Script ()

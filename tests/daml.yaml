@@ -7,8 +7,8 @@ dependencies:
   - daml-stdlib
   - daml-script
 data-dependencies:
-  - ../interfaces/canton-data-standard-utils-v1/.daml/dist/canton-data-standard-utils-v1-0.3.0.dar
-  - ../interfaces/canton-data-standard-datapoint-v1/.daml/dist/canton-data-standard-datapoint-v1-0.3.0.dar
+  - ../interfaces/canton-data-standard-utils-v1/.daml/dist/canton-data-standard-utils-v1-0.4.0.dar
+  - ../interfaces/canton-data-standard-datapoint-v1/.daml/dist/canton-data-standard-datapoint-v1-0.4.0.dar
   - ../interfaces/canton-data-standard-codecs/.daml/dist/canton-data-standard-codecs-0.4.0.dar
   - ../interfaces/canton-data-standard-distributor-key-v1/.daml/dist/canton-data-standard-distributor-key-v1-0.3.0.dar
   - ../tests-fixtures/.daml/dist/canton-data-standard-tests-fixtures-0.4.0.dar

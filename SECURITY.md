@@ -37,10 +37,10 @@ The reference producers and consumers are illustrative, not production code.
 ## Supported versions
 
 The standard is pre-release, on the `0.4.0` version line. A package whose
-source has not changed keeps its previous version: in `0.4.0`,
-`canton-data-standard-codecs` is at `0.4.0`, while
-`canton-data-standard-utils-v1`, `canton-data-standard-datapoint-v1` and
-`canton-data-standard-distributor-key-v1` stay at `0.3.0` (see
+source and dependencies have not changed keeps its previous version: in `0.4.0`,
+`canton-data-standard-codecs`, `canton-data-standard-utils-v1` and
+`canton-data-standard-datapoint-v1` are at `0.4.0`, while
+`canton-data-standard-distributor-key-v1` stays at `0.3.0` (see
 [CHANGELOG.md](CHANGELOG.md)). Fixes land on the current version line until the
 first tagged release, after which this section will track which versions
 receive security updates.

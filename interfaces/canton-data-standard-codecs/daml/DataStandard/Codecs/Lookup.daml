@@ -21,7 +21,8 @@ import DA.Text (isInfixOf, isPrefixOf)
 import DA.TextMap (TextMap)
 import qualified DA.TextMap as TM
 
-import DataStandard.Utils (AnyValue(..), FromAnyValue(..), InstrumentId, Values)
+import DataStandard.Codecs.Values (FromAnyValue(..))
+import DataStandard.Utils (AnyValue(..), InstrumentId, Values)
 
 -- | Why `lookupFieldEither` found no value.
 data LookupError

@@ -8,8 +8,8 @@
 -- agreeing on the payload schema is the separate step `schemaVersion` tracks.
 module DataConsumer.Trading where
 
+import DataStandard.Codecs.Values (lookupField)
 import DataStandard.DataPointV1
-import DataStandard.Utils
 
 import DA.Time (RelTime, subTime)
 

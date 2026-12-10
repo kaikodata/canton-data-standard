@@ -13,6 +13,7 @@ module SwitchingDistributorMarketMaker.Oracle where
 
 import qualified DA.TextMap as TM
 
+import DataStandard.Codecs.Values (insertField)
 import DataStandard.DataPointV1
 import DataStandard.Utils
 
