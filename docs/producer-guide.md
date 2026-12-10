@@ -240,6 +240,8 @@ bytes to consumers over your own channel, and publish a single long-lived
 contract implementing `DistributorKey` (from
 `canton-data-standard-distributor-key-v1`) that holds your public key, the
 `secp256k1`/`SHA-256` method pair, and the codec id your signatures cover.
+Write the pair exactly as `"secp256k1"` and `"SHA-256"`: `verifyDataPoint`
+refuses a key declaring any other value.
 Reads never archive it, so no number of consumers verifying concurrently can
 contend.
 

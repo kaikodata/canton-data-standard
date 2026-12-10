@@ -42,6 +42,20 @@ whose source is unchanged keeps its previous version, and so its identity.
   publishes under v3: a consumer that requires it checks
   `kv.payloadCodec == v3DataPointHashCodecId` before verifying, or pins the
   codec through `verifyDataPointWith`.
+- `canton-data-standard-codecs` — **breaking:** `verifyDataPoint` checks the
+  key's declared scheme under both codec ids: `signMethod` must be
+  `"secp256k1"` and `hashMethod` `"SHA-256"`, compared exactly, the values
+  `DistributorKeyView` documents. A key declaring any other scheme, including
+  another spelling of the same one (`"SHA256"`, `"sha-256"`, `"SECP256K1"`),
+  fails with the new messages `"unsupported sign method"` or `"unsupported
+  hash method"`, instead of being checked as secp256k1 over SHA-256 anyway. A
+  key that verified under 0.3.0 with such a spelling fails under 0.4.0 until
+  its distributor republishes it with the exact values. Failures are now checked in the
+  order `"unsupported payload codec"`, `"unsupported sign method"`,
+  `"unsupported hash method"`, `"published after expiry"`, `"payload
+  expired"`, `"invalid signature"`. Keys that already publish these two values,
+  as the examples and Kaiko's products do, verify as before.
+  `verifyDataPointWith` takes no key view and checks no scheme.
 - `canton-data-standard-codecs` — **breaking:** `verifyDataPointWith` takes the
   key's codec id after the public key, since a caller that pins the key also
   pins what it signs, and checks it first (`"unsupported payload codec"`).
@@ -56,7 +70,10 @@ whose source is unchanged keeps its previous version, and so its identity.
   `canton-data-standard-distributor-key-v1` keep their 0.3.0 identity: their
   sources are unchanged, so `PublishedDataPoint` and `DistributorKey`
   contracts built on 0.3.0 stay readable by consumers depending on codecs
-  0.4.0, and producers and consumers do not have to upgrade together.
+  0.4.0, and producers and consumers do not have to upgrade together. The one
+  exception is a producer whose `DistributorKey` spells `signMethod` or
+  `hashMethod` other than `"secp256k1"` and `"SHA-256"`: it republishes the
+  key before its consumers move to codecs 0.4.0.
 
 ### Deprecated
 

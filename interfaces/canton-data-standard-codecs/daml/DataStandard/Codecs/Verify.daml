@@ -42,17 +42,26 @@ import DataStandard.Utils (SignedDataPoint, VerifiedDataPoint(..))
 -- `key.payloadCodec == DataStandard.Codecs.Envelope.v3DataPointHashCodecId`
 -- before calling, or pins the codec with `verifyDataPointWith`.
 --
+-- The key must also declare the scheme this package checks, under either
+-- codec: `signMethod` `"secp256k1"` and `hashMethod` `"SHA-256"`, compared
+-- exactly. A key declaring any other scheme is refused rather than checked as
+-- if it were secp256k1 over SHA-256.
+--
 -- Failures, in the order they are checked: `"unsupported payload codec"`,
+-- `"unsupported sign method"`, `"unsupported hash method"`,
 -- `"published after expiry"`, `"payload expired"`, `"invalid signature"`.
 verifyDataPoint : DistributorKeyView -> Time -> SignedDataPoint -> Text -> Either Text VerifiedDataPoint
-verifyDataPoint key = verifyDataPointWith key.distributor key.publicKey key.payloadCodec
+verifyDataPoint key =
+  verifyKeyed (requireScheme key) key.distributor key.publicKey key.payloadCodec
 
 -- | Verify a signed data point against a distributor, key and codec the caller
 -- pins itself, for a caller holding the key by some means other than a
 -- `DistributorKey` contract. The codec is pinned with the key because it is
 -- part of what the key signs: pass the id the key was published under,
 -- `DataStandard.Codecs.Envelope.v3DataPointHashCodecId` for a new key. Prefer
--- `verifyDataPoint` when reading a published key.
+-- `verifyDataPoint` when reading a published key. The scheme is not a
+-- parameter: the key is checked as secp256k1 over SHA-256, the only scheme
+-- this package implements.
 --
 -- The result's `canonicalHash` is the payload's structural root hash under
 -- either codec, so it is the same join key for the same payload whichever
@@ -64,9 +73,16 @@ verifyDataPoint key = verifyDataPointWith key.distributor key.publicKey key.payl
 -- ending before it begins is never live), `"payload expired"` (`now` strictly
 -- after `expiresAt`; the boundary instant is accepted), `"invalid signature"`.
 verifyDataPointWith : Party -> Text -> Text -> Time -> SignedDataPoint -> Text -> Either Text VerifiedDataPoint
-verifyDataPointWith distributor publicKey payloadCodec now payload signature = do
+verifyDataPointWith = verifyKeyed (Right ())
+
+-- | The verification both entry points share. `keyChecks` holds the checks on
+-- the key itself beyond its codec; it runs once the codec is accepted, so an
+-- unknown codec is always reported first.
+verifyKeyed : Either Text () -> Party -> Text -> Text -> Time -> SignedDataPoint -> Text -> Either Text VerifiedDataPoint
+verifyKeyed keyChecks distributor publicKey payloadCodec now payload signature = do
   let rootHash = hashSignedDataPoint payload
   signedHash <- requireCodec payloadCodec rootHash
+  keyChecks
   requireWindow payload.publishedAt payload.expiresAt now
   requireSignature signedHash publicKey signature
   Right VerifiedDataPoint with
@@ -83,6 +99,15 @@ verifyDataPointWith distributor publicKey payloadCodec now payload signature = d
 requireCodec : Text -> Hash -> Either Text Hash
 requireCodec payloadCodec rootHash =
   optional (Left "unsupported payload codec") Right (signingHashOfRoot payloadCodec rootHash)
+
+-- | The key declares the scheme `requireSignature` checks: ECDSA on secp256k1,
+-- over SHA-256. The names are the ones `DistributorKeyView` documents, matched
+-- exactly.
+requireScheme : DistributorKeyView -> Either Text ()
+requireScheme key
+  | key.signMethod /= "secp256k1" = Left "unsupported sign method"
+  | key.hashMethod /= "SHA-256" = Left "unsupported hash method"
+  | otherwise = Right ()
 
 -- | The signed validity window is well formed and still open at `now`.
 requireWindow : Time -> Time -> Time -> Either Text ()
