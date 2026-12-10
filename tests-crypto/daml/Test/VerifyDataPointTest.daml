@@ -15,6 +15,7 @@
 module Test.VerifyDataPointTest where
 
 import DA.Assert ((===), (=/=))
+import DA.Foldable (forA_)
 import DA.Optional (fromSome)
 import qualified DA.TextMap as TM
 import DA.Time (addRelTime, milliseconds)
@@ -197,6 +198,49 @@ testUnsupportedCodecRejected = do
   expectLeft "unsupported payload codec"
     (verifyDataPointWith f.distributor f.keyPair.publicKey "some-product-codec" t0
       goldenPayload f.signature)
+
+-- A key's declared scheme is checked under both codec ids, against a signature
+-- that is otherwise valid for that codec, so the scheme is the only reason for
+-- the failure. The names are matched exactly.
+schemeCheckedUnderBothCodecs : Text -> (Text -> DistributorKeyView -> DistributorKeyView) -> [Text] -> Script ()
+schemeCheckedUnderBothCodecs expected withValue values = do
+  f <- setupDataPoint
+  forA_ [v3DataPointHashCodecId, v2DataPointHashCodecId] \codecId -> do
+    sig <- signDataPointUnder codecId f.keyPair.privateKey goldenPayload
+    let key = (dataPointKeyView f.distributor f.keyPair.publicKey) with payloadCodec = codecId
+    _ <- expectRight (verifyDataPoint key t0 goldenPayload sig)
+    forA_ values \value -> do
+      let declared = withValue value key
+      expectLeft expected (verifyDataPoint declared t0 goldenPayload sig)
+      -- Checked before the window, as the codec is: a key that cannot be
+      -- verified reports why even on a payload that has also expired.
+      expectLeft expected
+        (verifyDataPoint declared (addRelTime t1 (milliseconds 1)) goldenPayload sig)
+
+testUnsupportedSignMethodRejected : Script ()
+testUnsupportedSignMethodRejected =
+  schemeCheckedUnderBothCodecs "unsupported sign method"
+    (\value key -> key with signMethod = value)
+    ["ed25519", "secp256r1", "SECP256K1", ""]
+
+testUnsupportedHashMethodRejected : Script ()
+testUnsupportedHashMethodRejected =
+  schemeCheckedUnderBothCodecs "unsupported hash method"
+    (\value key -> key with hashMethod = value)
+    ["keccak256", "SHA-512", "sha-256", "SHA256", ""]
+
+-- The key's checks run in a fixed order: the codec first, then the sign
+-- method, then the hash method.
+testKeyChecksOrdered : Script ()
+testKeyChecksOrdered = do
+  f <- setupDataPoint
+  let key = dataPointKeyView f.distributor f.keyPair.publicKey
+  expectLeft "unsupported payload codec"
+    (verifyDataPoint (key with payloadCodec = "some-product-codec", signMethod = "ed25519")
+      t0 goldenPayload f.signature)
+  expectLeft "unsupported sign method"
+    (verifyDataPoint (key with signMethod = "ed25519", hashMethod = "keccak256")
+      t0 goldenPayload f.signature)
 
 -- Domain separation: under a `v3-datapoint-hash` key, a signature over the bare
 -- root hash is refused. That is the signature a `v2-datapoint-hash` signer, or

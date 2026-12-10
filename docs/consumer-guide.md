@@ -204,7 +204,9 @@ case verifyDataPoint kv now payload signature of
   Right v  -> ...  -- v : VerifiedDataPoint
 ```
 
-`verifyDataPoint` checks the key's advertised codec id, the signed validity
+`verifyDataPoint` checks the key's advertised codec id, its declared scheme
+(`signMethod` `"secp256k1"` and `hashMethod` `"SHA-256"`, otherwise
+`"unsupported sign method"` or `"unsupported hash method"`), the signed validity
 window (`"published after expiry"`, `"payload expired"`) and the secp256k1
 signature over the signing hash that codec names for the payload, then returns
 a `VerifiedDataPoint`: the authenticated payload plus the evidence triple
