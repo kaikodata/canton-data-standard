@@ -2,8 +2,8 @@
 
 Notable changes to the Canton Data Standard packages, newest first. All packages
 share one version line while the standard is pre-release, except that a package
-whose source and dependencies are unchanged keeps its previous version, and so
-its identity.
+whose compiled form (its package id) and dependencies are unchanged keeps its
+previous version, and so its identity.
 
 ## [0.4.0] — Unreleased
 
@@ -119,9 +119,14 @@ its identity.
   instance of another version's class. Every package in one build takes the
   same codecs version.
 - `canton-data-standard-distributor-key-v1` keeps its 0.3.0 identity: its
-  source is unchanged and it does not depend on `utils-v1`, so `DistributorKey`
-  contracts built on 0.3.0 stay readable by consumers depending on codecs
-  0.4.0. The one exception is a producer whose `DistributorKey` spells
+  source changes only in a doc comment, whose `payloadCodec` example now reads
+  `"v3-datapoint-hash"` instead of the nonexistent `"v2-quote-hash"`. The edit
+  swaps one comment line for one, so no source location moves and the package
+  id stays `6fffac23…`; adding or removing a line would change it. The
+  committed 0.3.0 DAR is rebuilt so its embedded source carries the corrected
+  comment. The package does not depend on `utils-v1` either, so
+  `DistributorKey` contracts built on 0.3.0 stay readable by consumers
+  depending on codecs 0.4.0. The one exception is a producer whose `DistributorKey` spells
   `signMethod` or `hashMethod` other than `"secp256k1"` and `"SHA-256"`: it
   republishes the key before its consumers move to codecs 0.4.0.
 
