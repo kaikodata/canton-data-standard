@@ -25,6 +25,17 @@ its identity.
   the package does not implement), and `signingHashOfRoot`, the same from a
   root hash alone, which re-verifies stored evidence from its `canonicalHash`
   and the key's codec id.
+- `canton-data-standard-utils-v1` — `AnyValue` gains `AVRelTime`, a duration
+  such as a funding interval or a tenor, with `ToAnyValue`/`FromAnyValue`
+  instances in `DataStandard.Codecs.Values` and the type name `RelTime` in
+  `lookupFieldEither`'s errors. The constructor goes last in the variant, so
+  `utils-v1` stays a smart-contract upgrade of 0.3.0.
+- `canton-data-standard-codecs` — structural hash tag `relTime`, the duration
+  as integer microseconds (`convertRelTimeToMicroseconds`), its full precision,
+  pinned by new golden vectors. Unlike `time`, which hashes in milliseconds,
+  nothing is truncated. Off-ledger signers must implement the tag before
+  emitting a duration. The producer guide now tabulates every scalar's tag and
+  rendering.
 
 ### Changed
 

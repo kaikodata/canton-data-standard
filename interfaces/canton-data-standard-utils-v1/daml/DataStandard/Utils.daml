@@ -18,6 +18,7 @@
 module DataStandard.Utils where
 
 import DA.TextMap (TextMap)
+import DA.Time (RelTime)
 
 -- | The closed, recursive set of values a `Values` payload may hold: the
 -- scalars and a null, plus an ordered list and a string-keyed map, so a
@@ -42,6 +43,9 @@ data AnyValue
     -- and has none. An absent key says the payload does not carry the field at
     -- all. The two hash differently, so a schema fixes which one an optional
     -- field uses.
+  | AVRelTime RelTime
+    -- ^ A duration, such as a funding interval or a tenor, rather than an
+    -- instant: an offset from no particular time.
   deriving (Eq, Show)
 
 -- | A globally unique identifier for an instrument, so a payload can name the

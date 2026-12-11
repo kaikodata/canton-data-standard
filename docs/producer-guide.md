@@ -70,13 +70,17 @@ The full producer is [`examples/datapoint-producer`](../examples/datapoint-produ
 ## The `values` payload
 
 `Values` maps field names to `AnyValue`: the scalars `Int`, `Decimal`, `Text`,
-`Time`, `Date`, `Bool`, the identifiers `Party` and `InstrumentId`, a null
-(`AVNull`), plus an ordered list and a string-keyed map. Lists and maps nest, so
-a structured payload such as an index's constituents is expressible.
+`Time`, `Date`, `RelTime`, `Bool`, the identifiers `Party` and `InstrumentId`, a
+null (`AVNull`), plus an ordered list and a string-keyed map. Lists and maps
+nest, so a structured payload such as an index's constituents is expressible.
 
 Carry a field your source gives as a calendar date, such as a bond's maturity
 date or an index level's date, as a `Date` rather than as a `Time` at midnight
 UTC: a `Time` asserts a time of day and a zone the source never stated.
+
+Carry a duration, such as a perpetual swap's funding interval or a rate's
+tenor, as a `RelTime` rather than as an `Int` count of some unit: the type
+states that it is a duration, and a consumer cannot read it in the wrong unit.
 
 `InstrumentId` mirrors the token standard's `Splice.Api.Token.HoldingV2`
 `InstrumentId` (`admin : Party`, `id : Text`) field for field, so a payload can
@@ -287,6 +291,29 @@ An off-ledger signer needs only SHA-256, lowercase hex, string joins and the
 scalar rendering rules; the signature itself is ECDSA over the SHA-256 of the
 signing hash's decoded bytes. The golden vectors in `tests-codecs` are the
 normative record of the scheme.
+
+Each scalar hashes as a variant of one field under its tag,
+`sha256("<tag>|1|<h>")`, where `h` is the lowercase-hex SHA-256 of the
+scalar's text rendering:
+
+| `AnyValue` | Tag | Rendering |
+| --- | --- | --- |
+| `AVInt` | `int` | Decimal digits, with a leading `-` when negative: `-5` |
+| `AVDecimal` | `decimal` | Shortest exact form with at least one fractional digit: `65000.0`, `1.0875` |
+| `AVText` | `text` | The text itself, as UTF-8, with no normalisation |
+| `AVBool` | `bool` | `true` or `false` |
+| `AVTime` | `time` | Integer milliseconds since 1970-01-01T00:00:00Z, truncated toward zero: one microsecond before the epoch renders `0`, not `-1`. Carry no finer timestamp |
+| `AVDate` | `date` | Integer days since 1970-01-01: `-1` for 1969-12-31 |
+| `AVRelTime` | `relTime` | Integer microseconds, the duration's full precision: `1500000` for 1.5 seconds, `-1` for minus one microsecond |
+| `AVParty` | `party` | The full party id, hint and namespace: `Registry::1220ab...` |
+
+A duration keeps its microseconds where a time is truncated to milliseconds: a
+duration has no epoch, and the distinct tags already keep the two apart, so
+nothing is gained by truncating it. On the ledger API and the JSON API a
+`RelTime` is daml-stdlib's record `{ microseconds : Int }`, not a bare
+integer, so an off-ledger producer submits the duration as that record.
+`DataStandard.Codecs.StructuralHash` documents the compound values,
+`AVInstrumentId`, `AVNull`, lists and maps.
 
 Keys published under the previous codec id, `v2-datapoint-hash`
 (`v2DataPointHashCodecId`, the value `dataPointHashCodecId` held up to 0.3.0),
