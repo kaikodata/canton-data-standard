@@ -8,6 +8,7 @@ import DA.Assert ((===))
 import DA.Date (Month(Nov), date)
 import DA.TextMap (TextMap)
 import qualified DA.TextMap as TM
+import DA.Time (RelTime, hours, microseconds)
 import Daml.Script
 
 import DataStandard.Codecs.Values (insertField, insertOmittableField, lookupField)
@@ -106,6 +107,28 @@ testDateAndTimeAreNotInterchangeable = do
   (lookupField "maturityDate" vs : Optional Time) === None
   (lookupField "ts" vs : Optional Date) === None
   (lookupField "ts" vs : Optional Time) === Some now
+
+testRelTimeRoundTrip : Script ()
+testRelTimeRoundTrip = do
+  let interval = hours 8
+  let vs = insertField "fundingInterval" interval TM.empty
+  lookupField "fundingInterval" vs === Some interval
+  (lookupField "offsets" (insertField "offsets" [microseconds (-1), interval] TM.empty) : Optional [RelTime])
+    === Some [microseconds (-1), interval]
+
+-- | A duration is its own tag: it is never read as an `Int` count of
+-- microseconds, nor as a `Time` or a `Date`, and neither is read as it.
+testRelTimeIsNotInterchangeable : Script ()
+testRelTimeIsNotInterchangeable = do
+  now <- getTime
+  let vs = insertField "fundingInterval" (hours 8)
+         $ insertField "micros" (28800000000 : Int)
+         $ insertField "ts" now TM.empty
+  (lookupField "fundingInterval" vs : Optional Int) === None
+  (lookupField "fundingInterval" vs : Optional Time) === None
+  (lookupField "fundingInterval" vs : Optional Date) === None
+  (lookupField "micros" vs : Optional RelTime) === None
+  (lookupField "ts" vs : Optional RelTime) === None
 
 -- | An `Optional` field round-trips: `Some` as the bare value, `None` as
 -- `AVNull`. `Optional Int` therefore holds exactly `AVInt` or `AVNull`.

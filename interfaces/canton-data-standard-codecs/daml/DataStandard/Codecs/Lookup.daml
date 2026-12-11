@@ -20,6 +20,7 @@ module DataStandard.Codecs.Lookup
 import DA.Text (isInfixOf, isPrefixOf)
 import DA.TextMap (TextMap)
 import qualified DA.TextMap as TM
+import DA.Time (RelTime)
 
 import DataStandard.Codecs.Values (FromAnyValue(..))
 import DataStandard.Utils (AnyValue(..), InstrumentId, Values)
@@ -55,6 +56,7 @@ instance ExpectedType Bool where expectedType _ = "Bool"
 instance ExpectedType Party where expectedType _ = "Party"
 instance ExpectedType InstrumentId where expectedType _ = "InstrumentId"
 instance ExpectedType Date where expectedType _ = "Date"
+instance ExpectedType RelTime where expectedType _ = "RelTime"
 instance ExpectedType AnyValue where expectedType _ = "AnyValue"
 
 instance ExpectedType a => ExpectedType [a] where
@@ -99,6 +101,7 @@ shapeOf v = case v of
   AVParty _ -> Scalar "Party"
   AVInstrumentId _ -> Scalar "InstrumentId"
   AVDate _ -> Scalar "Date"
+  AVRelTime _ -> Scalar "RelTime"
   AVNull -> NullShape
   AVList xs -> ListOf (elements xs)
   AVMap m -> MapOf (elements (map snd (TM.toList m)))

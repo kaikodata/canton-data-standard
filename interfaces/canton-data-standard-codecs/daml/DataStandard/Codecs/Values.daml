@@ -27,6 +27,7 @@ module DataStandard.Codecs.Values
 
 import DA.TextMap (TextMap)
 import qualified DA.TextMap as TM
+import DA.Time (RelTime)
 
 import DataStandard.Utils (AnyValue(..), InstrumentId, Metadata(..), Values)
 
@@ -65,6 +66,11 @@ instance ToAnyValue Date where toAny = AVDate
 instance FromAnyValue Date where
   fromAny (AVDate d) = Some d
   fromAny _          = None
+
+instance ToAnyValue RelTime where toAny = AVRelTime
+instance FromAnyValue RelTime where
+  fromAny (AVRelTime r) = Some r
+  fromAny _             = None
 
 instance ToAnyValue Bool where toAny = AVBool
 instance FromAnyValue Bool where

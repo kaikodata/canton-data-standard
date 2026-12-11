@@ -18,7 +18,7 @@ import DA.Date (Month(..), date)
 import DA.Optional (fromSome)
 import qualified DA.Text as T
 import qualified DA.TextMap as TM
-import DA.Time (addRelTime, milliseconds)
+import DA.Time (addRelTime, convertRelTimeToMicroseconds, hours, microseconds, milliseconds)
 import Daml.Script
 
 import DataStandard.Codecs.Envelope
@@ -56,14 +56,20 @@ testShowRenderings = do
   show (0.4 : Decimal) === "0.4"
   show (1.0825 : Decimal) === "1.0825"
   timeToMillis epoch === 0
+  timeToMillis (addRelTime epoch (microseconds (-1))) === 0
   timeToMillis t0 === 1768480245000
   timeToMillis t1 === 1768483845000
   dateToDays (date 1970 Jan 1) === 0
   dateToDays (date 1969 Dec 31) === -1
   dateToDays (date 2026 Jan 15) === 20468
+  convertRelTimeToMicroseconds (microseconds (-1)) === -1
+  convertRelTimeToMicroseconds (microseconds 1500) === 1500
+  convertRelTimeToMicroseconds (hours 8) === 28800000000
 
--- | The eight tagged scalar vectors, one per `AnyValue` scalar constructor plus
--- the empty text and the epoch instant.
+-- | Tagged scalar vectors for `AVInt`, `AVDecimal`, `AVText`, `AVBool` and
+-- `AVTime`, with negatives, the empty text and the epoch instant. The other
+-- scalars are pinned in their own tests: `testGoldenPartyAndInstrumentId`,
+-- `testGoldenDate` and `testGoldenRelTime`.
 testGoldenScalars : Script ()
 testGoldenScalars = do
   (hash (AVInt 42)).value === "fbc765b8955607095f92d0ba970ba6e86750bfb205c571f556cb381769f91918"
@@ -115,6 +121,24 @@ testGoldenDate = do
         , ("price", AVDecimal 98.4375)
         ]
   (hash (AVMap values)).value === "56201bbf1f6ba12d521c28e60fa05850c582abf081b2375ae58bdc7f24982788"
+
+-- | A duration hashes as its integer microsecond count under the `relTime` tag.
+-- Zero and minus one pin the zero and negative renderings, and 1500 pins that
+-- the count is not truncated to milliseconds as a `Time` is. The map vector is
+-- the shape of a perpetual swap's funding feed: the rate, the interval it
+-- accrues over, and the instant of the next funding.
+testGoldenRelTime : Script ()
+testGoldenRelTime = do
+  (hash (AVRelTime (microseconds 0))).value === "b20336ff69b78ff6de0a967cc176575dae54ed49303759ee16ea217e9b96242c"
+  (hash (AVRelTime (microseconds (-1)))).value === "1509a2a2993c9d4c36acc48a968a2c1759329384eb16344fd0f41c83d043eab3"
+  (hash (AVRelTime (microseconds 1500))).value === "31f280bad1ea80dcb7a1d73e85a0f860e43c9e07c6d538877b26a6cea000b08a"
+  (hash (AVRelTime (hours 8))).value === "cc437f987ad02a3f817200b6c6e601357db6862c8a7243a373957221f37f82a2"
+  let values = TM.fromList
+        [ ("fundingInterval", AVRelTime (hours 8))
+        , ("fundingRate", AVDecimal 0.0001)
+        , ("nextFundingTime", AVTime (fromMillis 1768492800000))
+        ]
+  (hash (AVMap values)).value === "2329b0a0980edbb405a6b5bef0e927afffe75c243519cb286772cb0acc595d77"
 
 -- | A null hashes as the `null` tag with no fields, `sha256("null|0")`. The two
 -- map vectors are one observation written both ways an optional field can be:

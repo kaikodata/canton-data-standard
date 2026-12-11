@@ -12,7 +12,7 @@ import DA.Either (eitherToOptional)
 import DA.Foldable (forA_)
 import DA.TextMap (TextMap)
 import qualified DA.TextMap as TM
-import DA.Time (addRelTime, milliseconds)
+import DA.Time (RelTime, addRelTime, hours, milliseconds)
 import Daml.Script
 
 import DataStandard.Codecs.Lookup
@@ -32,6 +32,7 @@ sample = TM.fromList
   , ("ts", AVTime sampleTime)
   , ("b", AVBool True)
   , ("day", AVDate (date 2027 Mar 19))
+  , ("interval", AVRelTime (hours 8))
   , ("xs", AVList [AVInt 1, AVInt 2])
   , ("mixed", AVList [AVInt 1, AVText "one"])
   , ("empty", AVList [])
@@ -56,6 +57,7 @@ testFound = do
   lookupFieldEither "ts" sample === Right sampleTime
   lookupFieldEither "b" sample === Right True
   lookupFieldEither "day" sample === Right (date 2027 Mar 19)
+  lookupFieldEither "interval" sample === Right (hours 8)
   lookupFieldEither "xs" sample === Right ([1, 2] : [Int])
   (lookupFieldEither "empty" sample : Either LookupError [Text]) === Right []
   (lookupFieldEither "weights" sample : Either LookupError (TextMap Decimal))
@@ -71,7 +73,8 @@ testMissing = do
   (lookupFieldEither "absent" TM.empty : Either LookupError AnyValue) === Left Missing
 
 -- | A field held at another type is `WrongType`, naming both types, and is
--- never coerced: not `Int` to `Decimal`, `Time` to `Date`, nor the reverse.
+-- never coerced: not `Int` to `Decimal`, `Time` to `Date` or `RelTime`, nor
+-- the reverse.
 testWrongTypeScalar : Script ()
 testWrongTypeScalar = do
   (lookupFieldEither "i" sample : Either LookupError Decimal)
@@ -82,6 +85,10 @@ testWrongTypeScalar = do
     === Left WrongType with expected = "Date"; actual = "Time"
   (lookupFieldEither "day" sample : Either LookupError Time)
     === Left WrongType with expected = "Time"; actual = "Date"
+  (lookupFieldEither "ts" sample : Either LookupError RelTime)
+    === Left WrongType with expected = "RelTime"; actual = "Time"
+  (lookupFieldEither "interval" sample : Either LookupError Int)
+    === Left WrongType with expected = "Int"; actual = "RelTime"
   (lookupFieldEither "t" sample : Either LookupError Party)
     === Left WrongType with expected = "Party"; actual = "Text"
   (lookupFieldEither "b" sample : Either LookupError InstrumentId)
@@ -189,6 +196,7 @@ testAgreesWithLookupField = do
   agree (None : Optional Time) payload
   agree (None : Optional Bool) payload
   agree (None : Optional Date) payload
+  agree (None : Optional RelTime) payload
   agree (None : Optional Party) payload
   agree (None : Optional InstrumentId) payload
   agree (None : Optional AnyValue) payload
