@@ -33,7 +33,7 @@ data DistributorKeyView = DistributorKeyView with
       -- implementation the standard currently defines.
     payloadCodec : Text
       -- ^ The identifier of the encoding this key signs, for example
-      -- `"v2-quote-hash"`. It selects the off-ledger encoder the signer must
+      -- `"v3-datapoint-hash"`. It selects the off-ledger encoder the signer must
       -- use and the library function a consumer verifies with; verification
       -- rejects a key whose codec id it does not implement. Products advertise
       -- their own ids on this field.
