@@ -26,7 +26,7 @@ import DataStandard.Codecs.Envelope
 import DataStandard.Codecs.StructuralHash (epoch)
 import DataStandard.Codecs.Verify (verifyDataPoint, verifyDataPointWith)
 import DataStandard.DistributorKeyV1 (DistributorKeyView(..))
-import DataStandard.Utils (AnyValue(..), SignedDataPoint(..))
+import DataStandard.TypesV1 (AnyValue(..), SignedDataPoint(..))
 
 fromMillis : Int -> Time
 fromMillis ms = addRelTime epoch (milliseconds ms)

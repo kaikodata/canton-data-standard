@@ -21,7 +21,7 @@ import Daml.Script
 import DataStandard.Codecs.StructuralHash
   ( Hash, Hashable(hash), epoch, hashRecord, hashText, hashUpgradedRecord
   , hashUpgradedVariant, hashVariant )
-import DataStandard.Utils (AnyValue(..), InstrumentId(..))
+import DataStandard.TypesV1 (AnyValue(..), InstrumentId(..))
 
 expectNe : Text -> Hash -> Hash -> Script ()
 expectNe label a b = assertMsg label (a /= b)

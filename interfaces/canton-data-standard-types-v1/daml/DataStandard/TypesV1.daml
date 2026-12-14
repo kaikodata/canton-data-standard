@@ -1,9 +1,14 @@
 -- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
--- | Shared value types for the Data Standard's payloads. Every interface
--- package depends on this one, as do the applications implementing or consuming
--- those interfaces. It is data-only, so it can be smart-contract-upgraded.
+-- | Shared value types for the Data Standard's payloads. The
+-- `PublishedDataPoint` interface is built from them, as are the applications
+-- implementing or consuming the interfaces.
+--
+-- This package is never smart-contract-upgraded, like the interface packages.
+-- An interface's view types are part of its identity, so a new version of this
+-- package means a new version of every interface built on it, and a breaking
+-- change is a new `-v2` package rather than an upgrade in place.
 --
 -- It holds type definitions and nothing else. The code that builds and reads
 -- these types, from `insertField` and `lookupField` to the hash and signature
@@ -15,7 +20,7 @@
 -- quote is not one of them: it is a `Values` payload like any other, and the
 -- `Quote` record that makes one convenient to build and read is implementor
 -- code in `DataStandard.Codecs.Quote`, not part of what defines an interface.
-module DataStandard.Utils where
+module DataStandard.TypesV1 where
 
 import DA.TextMap (TextMap)
 import DA.Time (RelTime)

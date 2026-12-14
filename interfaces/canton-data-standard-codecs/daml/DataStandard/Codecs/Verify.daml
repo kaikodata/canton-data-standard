@@ -25,7 +25,7 @@ import DA.Crypto.Text (secp256k1)
 import DataStandard.Codecs.Envelope (hashSignedDataPoint, signingHashOfRoot)
 import DataStandard.Codecs.StructuralHash (Hash)
 import DataStandard.DistributorKeyV1 (DistributorKeyView)
-import DataStandard.Utils (SignedDataPoint, VerifiedDataPoint(..))
+import DataStandard.TypesV1 (SignedDataPoint, VerifiedDataPoint(..))
 
 -- | Verify a signed data point against a distributor's published key. The key's
 -- `payloadCodec` chooses the hash the signature is checked over:

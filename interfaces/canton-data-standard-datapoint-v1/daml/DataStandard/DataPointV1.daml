@@ -7,7 +7,7 @@
 -- distributor's package.
 module DataStandard.DataPointV1 where
 
-import DataStandard.Utils (Metadata, Values)
+import DataStandard.TypesV1 (Metadata, Values)
 
 -- | The view every `PublishedDataPoint` implementation exposes.
 data PublishedDataPointView = PublishedDataPointView with

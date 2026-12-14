@@ -25,11 +25,10 @@ previous version, and so its identity.
   the package does not implement), and `signingHashOfRoot`, the same from a
   root hash alone, which re-verifies stored evidence from its `canonicalHash`
   and the key's codec id.
-- `canton-data-standard-utils-v1` — `AnyValue` gains `AVRelTime`, a duration
+- `canton-data-standard-types-v1` — `AnyValue` gains `AVRelTime`, a duration
   such as a funding interval or a tenor, with `ToAnyValue`/`FromAnyValue`
   instances in `DataStandard.Codecs.Values` and the type name `RelTime` in
-  `lookupFieldEither`'s errors. The constructor goes last in the variant, so
-  `utils-v1` stays a smart-contract upgrade of 0.3.0.
+  `lookupFieldEither`'s errors.
 - `canton-data-standard-codecs` — structural hash tag `relTime`, the duration
   as integer microseconds (`convertRelTimeToMicroseconds`), its full precision,
   pinned by new golden vectors. Unlike `time`, which hashes in milliseconds,
@@ -39,13 +38,27 @@ previous version, and so its identity.
 
 ### Changed
 
+- **Breaking:** `canton-data-standard-utils-v1` is renamed
+  `canton-data-standard-types-v1`, and its module `DataStandard.Utils`
+  `DataStandard.TypesV1`. The package is now never smart-contract-upgraded,
+  like the interface packages: `PublishedDataPoint`'s view is built from its
+  types, so a new version of it is a new version of that interface anyway, and
+  a breaking change to it is a new `-v2` package. Its `daml.yaml` loses the
+  `upgrades:` baseline, and `make upgrade-check`, which checked only this
+  package, is removed from the Makefile and from `make ci` together with
+  `upgrade-baselines/`. The types themselves are unchanged apart from
+  `AVRelTime`, and the structural hash does not depend on package or module
+  names, so payloads and their hashes are too. Code importing
+  `DataStandard.Utils` imports `DataStandard.TypesV1`, and a `data-dependency`
+  on the `canton-data-standard-utils-v1` DAR becomes one on
+  `canton-data-standard-types-v1`.
 - **Breaking:** the helper code moves from `canton-data-standard-utils-v1` to
   `canton-data-standard-codecs`, new module `DataStandard.Codecs.Values`: the
   `ToAnyValue` and `FromAnyValue` classes and their instances, `insertField`,
   `insertOmittableField`, `lookupField`, `emptyMetadata`, `sequenceOptional`
   and `traverseTextMap`. Names, signatures and behaviour are unchanged, so
-  payloads and their hashes are too. `utils-v1` now holds type definitions
-  only, so a fix to a helper ships as a codecs release and never touches the
+  payloads and their hashes are too. The types package now holds type
+  definitions only, so a fix to a helper ships as a codecs release and never touches the
   types every interface package depends on. Code calling a helper imports it
   from `DataStandard.Codecs.Values` instead of `DataStandard.Utils`, and a
   push-path producer or consumer that calls one gains a `data-dependency` on
@@ -88,14 +101,13 @@ previous version, and so its identity.
   later stores the key's `payloadCodec` beside the
   `canonicalHash`/`signature`/`publicKey` triple, as
   `examples/distributor-key-consumer`'s `SignedQuoteTradeSettlement` now does.
-- `canton-data-standard-codecs`, `canton-data-standard-utils-v1` and
-  `canton-data-standard-datapoint-v1` move to 0.4.0, with the examples and
-  tests. `utils-v1` changes because the helpers leave it. `utils-v1` 0.4.0 is
-  a smart-contract upgrade of 0.3.0, its last release, which is now the
-  baseline `make upgrade-check` checks it against: it drops functions and
-  classes only, and no serializable type.
-- `canton-data-standard-datapoint-v1` 0.4.0 is rebuilt against utils-v1 0.4.0.
-  Its source is unchanged, but `PublishedDataPoint` gets a new package id, and
+- `canton-data-standard-codecs` and `canton-data-standard-datapoint-v1` move
+  to 0.4.0, with the examples and tests, and `canton-data-standard-types-v1`
+  starts at 0.4.0 on the same version line. It replaces `utils-v1` 0.3.0
+  rather than upgrading it: a participant vets it as a new package name.
+- `canton-data-standard-datapoint-v1` 0.4.0 is rebuilt against types-v1 0.4.0.
+  Its source changes only in the import of `DataStandard.TypesV1`, but
+  `PublishedDataPoint` gets a new package id, and
   an interface's package id is its identity. Interfaces never upgrade, so the
   0.3.0 and 0.4.0 `PublishedDataPoint` are two interfaces that share a name. A
   consumer on 0.4.0 cannot fetch a data point published through 0.3.0, nor the
@@ -105,10 +117,12 @@ previous version, and so its identity.
   `interface instance`, so an upgrade of a template implementing 0.3.0 cannot
   swap that instance for a 0.4.0 one: the 0.4.0 implementation goes in a new
   package name, or in an upgrade that keeps both instances. A participant that
-  has the 0.3.0 DARs vetted accepts the 0.4.0 ones (`dpm upgrade-check
-  --participant` passes). This is a breaking interface change taken as a
-  version bump rather than a `-v2` package because the standard is still
-  pre-release.
+  already has `datapoint-v1` 0.3.0 refuses the 0.4.0 DAR: `dpm upgrade-check
+  --participant` fails with `NOT_VALID_UPGRADE_PACKAGE`, because
+  `PublishedDataPointView`'s fields now take their types from `types-v1`
+  instead of `utils-v1`, a different package name. This is a breaking
+  interface change taken as a version bump rather than a `-v2` package because
+  the standard is still pre-release.
 - `dars/` holds the 0.4.0 DARs only. Contracts published under 0.3.0 are read
   with the 0.3.0 DARs, attached to the
   [v0.3.0 release](https://github.com/kaikodata/canton-data-standard/releases/tag/v0.3.0),
@@ -124,7 +138,7 @@ previous version, and so its identity.
   swaps one comment line for one, so no source location moves and the package
   id stays `6fffac23…`; adding or removing a line would change it. The
   committed 0.3.0 DAR is rebuilt so its embedded source carries the corrected
-  comment. The package does not depend on `utils-v1` either, so
+  comment. The package does not depend on the types package either, so
   `DistributorKey` contracts built on 0.3.0 stay readable by consumers
   depending on codecs 0.4.0. The one exception is a producer whose `DistributorKey` spells
   `signMethod` or `hashMethod` other than `"secp256k1"` and `"SHA-256"`: it

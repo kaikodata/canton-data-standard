@@ -29,7 +29,7 @@ import DataStandard.Codecs.Envelope
 import DataStandard.Codecs.Quote (Quote(..), signedQuote, verifiedQuote)
 import DataStandard.Codecs.StructuralHash (epoch)
 import DataStandard.Codecs.Verify (verifyDataPointWith)
-import DataStandard.Utils (AnyValue(..), SignedDataPoint(..))
+import DataStandard.TypesV1 (AnyValue(..), SignedDataPoint(..))
 
 fromMillis : Int -> Time
 fromMillis ms = addRelTime epoch (milliseconds ms)

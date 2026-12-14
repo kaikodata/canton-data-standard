@@ -12,7 +12,7 @@ import Daml.Script
 
 import DataStandard.Codecs.Values (emptyMetadata)
 import DataStandard.DataPointV1
-import DataStandard.Utils
+import DataStandard.TypesV1
 import Test.Fixtures
 import Test.Templates
 

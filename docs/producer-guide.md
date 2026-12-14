@@ -11,12 +11,12 @@ import your package.
 ```yaml
 # daml.yaml
 data-dependencies:
-  - <path-to>/canton-data-standard-utils-v1-0.4.0.dar
+  - <path-to>/canton-data-standard-types-v1-0.4.0.dar
   - <path-to>/canton-data-standard-datapoint-v1-0.4.0.dar
   - <path-to>/canton-data-standard-codecs-0.4.0.dar
 ```
 
-`utils-v1` holds the types and nothing else. `insertField`, `emptyMetadata` and
+`types-v1` holds the types and nothing else. `insertField`, `emptyMetadata` and
 the other helpers that build a payload are in `canton-data-standard-codecs`,
 module `DataStandard.Codecs.Values`.
 
@@ -96,9 +96,10 @@ values = insertField "instrument" instrument
 
 The set is closed because the pull path reconstructs payloads on-ledger to
 check a signature, which needs one encoding per value. It lives in
-`canton-data-standard-utils-v1`, so a later version can widen it — a
-coordinated rollout, not a drop-in change, since a reader built against an
-older version aborts on a constructor it does not know.
+`canton-data-standard-types-v1`, which is never upgraded: widening the set
+takes a new types package and a new `PublishedDataPoint` built on it, which
+producers and consumers adopt together, since a reader built against an older
+version aborts on a constructor it does not know.
 
 ### Optional fields: absent or `AVNull`
 
@@ -216,7 +217,7 @@ anything else is not a quote. If your feed has more to say than a quote's three
 fields, publish it under a schema of your own rather than extending this one.
 The full producer is [`examples/quote-producer`](../examples/quote-producer).
 
-`Quote` lives in the codecs package, not in `utils-v1`, and so is not a
+`Quote` lives in the codecs package, not in `types-v1`, and so is not a
 serializable type: it is a value you encode on the way out and decode on the way
 in, never a template field. What a template stores is the `Values` payload, or
 the fields it builds one from.

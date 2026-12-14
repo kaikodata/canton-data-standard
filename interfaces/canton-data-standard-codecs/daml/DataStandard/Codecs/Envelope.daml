@@ -35,7 +35,7 @@ module DataStandard.Codecs.Envelope
   ) where
 
 import DataStandard.Codecs.StructuralHash (Hash, Hashable(hash), hashRecord, hashVariant)
-import DataStandard.Utils (AnyValue(..), SignedDataPoint)
+import DataStandard.TypesV1 (AnyValue(..), SignedDataPoint)
 
 -- | The domain-separated envelope's id, as advertised on a
 -- `DistributorKeyView.payloadCodec`, and the one a new key should publish. A

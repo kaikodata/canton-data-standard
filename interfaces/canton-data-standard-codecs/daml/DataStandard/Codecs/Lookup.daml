@@ -23,7 +23,7 @@ import qualified DA.TextMap as TM
 import DA.Time (RelTime)
 
 import DataStandard.Codecs.Values (FromAnyValue(..))
-import DataStandard.Utils (AnyValue(..), InstrumentId, Values)
+import DataStandard.TypesV1 (AnyValue(..), InstrumentId, Values)
 
 -- | Why `lookupFieldEither` found no value.
 data LookupError

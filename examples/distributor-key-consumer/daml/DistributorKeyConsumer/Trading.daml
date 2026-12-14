@@ -24,7 +24,7 @@ import DataStandard.Codecs.Envelope (v3DataPointHashCodecId)
 import DataStandard.Codecs.Quote (Quote(..), verifiedQuote)
 import DataStandard.Codecs.Verify (verifyDataPoint)
 import DataStandard.DistributorKeyV1
-import DataStandard.Utils (SignedDataPoint, VerifiedDataPoint)
+import DataStandard.TypesV1 (SignedDataPoint, VerifiedDataPoint)
 
 -- | An offer to trade `quantity` of `feedId` at whatever price a quote signed by
 -- the trusted distributor carries.

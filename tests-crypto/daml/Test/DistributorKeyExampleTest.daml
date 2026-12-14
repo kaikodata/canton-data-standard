@@ -23,7 +23,7 @@ import DataStandard.Codecs.Envelope (hashSignedDataPoint, signingHash, signingHa
 import DataStandard.Codecs.StructuralHash (Hash(..))
 import DataStandard.Codecs.Quote (Quote(..), signedQuote)
 import DataStandard.DistributorKeyV1 (DistributorKey)
-import DataStandard.Utils (SignedDataPoint)
+import DataStandard.TypesV1 (SignedDataPoint)
 import DistributorKeyConsumer.Trading
 import DistributorKeyProducer.Publication
 

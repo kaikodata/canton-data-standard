@@ -40,7 +40,7 @@ quotes, rather than a type frozen into an interface package for good.
 
 | Path | Package | What it is |
 |---|---|---|
-| `interfaces/canton-data-standard-utils-v1` | `canton-data-standard-utils-v1` | Shared data types: `AnyValue`/`Values`, `Metadata`, and the signed and verified payload records (`SignedDataPoint`, `VerifiedDataPoint`). Type definitions only: the code that builds and reads them is in `canton-data-standard-codecs`. Data-only, so it evolves through smart-contract upgrades. Its `Metadata` and `InstrumentId` mirror the Canton Token Standard's types instead of importing them, which keeps the standard free of that dependency. `AnyValue` is modelled on the token standard's `Splice.Api.Token.MetadataV1.AnyValue` but is its own closed set: it adds `AVInstrumentId` and `AVNull`, and has no contract id, so converting between the two is partial in both directions. |
+| `interfaces/canton-data-standard-types-v1` | `canton-data-standard-types-v1` | Shared data types, module `DataStandard.TypesV1`: `AnyValue`/`Values`, `Metadata`, and the signed and verified payload records (`SignedDataPoint`, `VerifiedDataPoint`). Type definitions only: the code that builds and reads them is in `canton-data-standard-codecs`. Never upgraded, like the interface packages: `PublishedDataPoint`'s view is built from these types, so a new version of this package is a new version of that interface, and a breaking change is a new `-v2` package. Its `Metadata` and `InstrumentId` mirror the Canton Token Standard's types instead of importing them, which keeps the standard free of that dependency. `AnyValue` is modelled on the token standard's `Splice.Api.Token.MetadataV1.AnyValue` but is its own closed set: it adds `AVInstrumentId` and `AVNull`, and has no contract id, so converting between the two is partial in both directions. |
 | `interfaces/canton-data-standard-datapoint-v1` | `canton-data-standard-datapoint-v1` | The `PublishedDataPoint` interface: `values`, `publishedAt`, `schemaVersion`, `metadata`. |
 | `interfaces/canton-data-standard-distributor-key-v1` | `canton-data-standard-distributor-key-v1` | The `DistributorKey` interface: a distributor's secp256k1 public key, its hash and signature methods, and the payload codec its signatures cover. |
 | `interfaces/canton-data-standard-codecs` | `canton-data-standard-codecs` | The utility library, and the only executable code in the standard: the structural hash, the signed envelope (`v3-datapoint-hash`, and `v2-datapoint-hash` during the transition), `verifyDataPoint`, the `Quote` record with its `Values` codec, and the payload helpers (`ToAnyValue`/`FromAnyValue`, `insertField`, `lookupField`, `emptyMetadata`) in `DataStandard.Codecs.Values`. Producers and consumers on the push path depend on it too, for those helpers. Implementor-facing throughout: no interface package depends on it, so nothing here is frozen by an interface's inability to upgrade. Only the verify functions touch the alpha crypto builtins; hashing uses the stable `DA.Text.sha256`. |
@@ -95,7 +95,10 @@ make ci             # headers-check, build, validate, test and dars-check
 
 1. The interface version is in the package and module name (`...-datapoint-v1`,
    `DataStandard.DataPointV1`). A breaking change is a new `-v2` package, and
-   that is the only ecosystem-wide migration point: `v1` stays available.
+   that is the only ecosystem-wide migration point: `v1` stays available. The
+   types package follows the same rule (`...-types-v1`,
+   `DataStandard.TypesV1`): it is never smart-contract-upgraded, because the
+   interface views are built from its types.
 2. The payload schema version is a field on the view (`schemaVersion`, semantic
    versioning). It describes one feed's `values` content and evolves per
    distributor. `quote-1` is the one schema the standard itself names.
