@@ -1,0 +1,15 @@
+sdk-version: 3.4.11
+name: canton-data-standard-types-v1
+source: daml
+version: 0.4.0
+dependencies:
+  - daml-prim
+  - daml-stdlib
+# No `upgrades:` baseline. Every interface package depends on this one, so a
+# new version of it is a new version of each interface too: it is never
+# smart-contract-upgraded, and a breaking change is a new `-v2` package, as for
+# the interface packages.
+build-options:
+  - --ghc-option=-Wunused-binds
+  - --ghc-option=-Wunused-matches
+  - --target=2.1

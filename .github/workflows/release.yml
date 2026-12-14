@@ -35,7 +35,7 @@ jobs:
 
       - name: Install pinned Daml SDK
         run: |
-          SDK_VERSION=$(grep '^sdk-version:' interfaces/canton-data-standard-utils-v1/daml.yaml | awk '{print $2}')
+          SDK_VERSION=$(grep '^sdk-version:' interfaces/canton-data-standard-types-v1/daml.yaml | awk '{print $2}')
           dpm install "$SDK_VERSION"
 
       - name: Rebuild from source and prove committed DARs match

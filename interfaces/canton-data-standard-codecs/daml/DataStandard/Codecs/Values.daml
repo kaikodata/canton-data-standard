@@ -6,9 +6,10 @@
 -- `insertField`/`lookupField` accessors built on them.
 --
 -- They live in this utility package rather than beside the types in
--- `DataStandard.Utils`, so that the types package holds types only and a fix
--- to a helper never has to change it. Any two versions of this package are
--- smart-contract-upgrade compatible, so a helper here can be fixed.
+-- `DataStandard.TypesV1`, so that the types package, which is never upgraded,
+-- holds types only and a fix to a helper never has to change it. Any two
+-- versions of this package are smart-contract-upgrade compatible, so a helper
+-- here can be fixed.
 --
 -- Each version of this package has its own package id, and so defines its own
 -- `ToAnyValue` and `FromAnyValue` classes: an instance written against one
@@ -29,7 +30,7 @@ import DA.TextMap (TextMap)
 import qualified DA.TextMap as TM
 import DA.Time (RelTime)
 
-import DataStandard.Utils (AnyValue(..), InstrumentId, Metadata(..), Values)
+import DataStandard.TypesV1 (AnyValue(..), InstrumentId, Metadata(..), Values)
 
 -- | Conversion of a native Daml value into its `AnyValue` tag, so `insertField`
 -- takes a native value without the caller naming a constructor.

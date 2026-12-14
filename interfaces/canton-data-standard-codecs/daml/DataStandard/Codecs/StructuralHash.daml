@@ -42,7 +42,7 @@ import DA.TextMap (TextMap)
 import qualified DA.TextMap as TM
 import DA.Time (RelTime, convertRelTimeToMicroseconds, subTime, time)
 
-import DataStandard.Utils (AnyValue(..), InstrumentId(..))
+import DataStandard.TypesV1 (AnyValue(..), InstrumentId(..))
 
 -- | A structural hash: the lowercase-hex SHA-256 at the root of a value's hash
 -- tree, wrapped so it cannot be confused with the text it was computed over.

@@ -5,7 +5,7 @@
 # Every package here depends only on daml-prim/daml-stdlib and on other packages
 # in this repo, so a consumer vendors these DARs and nothing else.
 packages:
-- ./interfaces/canton-data-standard-utils-v1
+- ./interfaces/canton-data-standard-types-v1
 - ./interfaces/canton-data-standard-datapoint-v1
 - ./interfaces/canton-data-standard-distributor-key-v1
 - ./interfaces/canton-data-standard-codecs

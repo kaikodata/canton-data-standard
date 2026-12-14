@@ -13,7 +13,7 @@ import qualified DA.TextMap as TM
 
 import DataStandard.Codecs.Values (insertField)
 import DataStandard.DataPointV1
-import DataStandard.Utils
+import DataStandard.TypesV1
 
 -- | A published price for a single feed, stored directly. No observers: a
 -- non-stakeholder reader obtains the contract by explicit disclosure and reads

@@ -21,7 +21,7 @@ import DataStandard.Codecs.Quote
   ( Quote(..), quoteSchemaVersion, quoteToValues, signedQuote, valuesToQuote
   , verifiedQuote )
 import DataStandard.Codecs.StructuralHash (epoch)
-import DataStandard.Utils (AnyValue(..), Values, VerifiedDataPoint(..))
+import DataStandard.TypesV1 (AnyValue(..), Values, VerifiedDataPoint(..))
 
 sampleQuote : Quote
 sampleQuote = Quote with

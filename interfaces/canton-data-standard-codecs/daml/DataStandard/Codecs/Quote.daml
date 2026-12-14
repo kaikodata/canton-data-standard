@@ -25,7 +25,7 @@ module DataStandard.Codecs.Quote
 
 import qualified DA.TextMap as TM
 
-import DataStandard.Utils (AnyValue(..), SignedDataPoint(..), Values, VerifiedDataPoint)
+import DataStandard.TypesV1 (AnyValue(..), SignedDataPoint(..), Values, VerifiedDataPoint)
 
 -- | A single price for a named feed, observed at a market instant: the economic
 -- content of a quote and no more. Provenance — who published it and when — is

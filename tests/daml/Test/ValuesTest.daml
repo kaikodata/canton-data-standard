@@ -1,8 +1,8 @@
 -- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
--- | Tests for the typed `Values` accessors in `DataStandard.Utils`.
-module Test.UtilsTest where
+-- | Tests for the typed `Values` accessors in `DataStandard.Codecs.Values`.
+module Test.ValuesTest where
 
 import DA.Assert ((===))
 import DA.Date (Month(Nov), date)
@@ -12,7 +12,7 @@ import DA.Time (RelTime, hours, microseconds)
 import Daml.Script
 
 import DataStandard.Codecs.Values (insertField, insertOmittableField, lookupField)
-import DataStandard.Utils
+import DataStandard.TypesV1
 
 testTypedFieldRoundTrips : Script ()
 testTypedFieldRoundTrips = do

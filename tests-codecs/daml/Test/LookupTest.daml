@@ -19,7 +19,7 @@ import DataStandard.Codecs.Lookup
   (ExpectedType, LookupError(..), lookupFieldEither, lookupOmittableFieldEither)
 import DataStandard.Codecs.StructuralHash (epoch)
 import DataStandard.Codecs.Values (FromAnyValue, insertField, lookupField)
-import DataStandard.Utils (AnyValue(..), InstrumentId(..), Values)
+import DataStandard.TypesV1 (AnyValue(..), InstrumentId(..), Values)
 
 sampleTime : Time
 sampleTime = addRelTime epoch (milliseconds 1768480245000)

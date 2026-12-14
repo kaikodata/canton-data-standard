@@ -13,7 +13,7 @@ module Test.Templates where
 import qualified DA.TextMap as TM
 
 import DataStandard.DataPointV1
-import DataStandard.Utils
+import DataStandard.TypesV1
 
 -- | A minimal `PublishedDataPoint` implementation, just enough to exercise the
 -- interface. The full example templates live in `examples/`.

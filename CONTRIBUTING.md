@@ -56,6 +56,10 @@ apart.
   it would be unfixable. The codecs package is built with
   `--force-utility-package`, which makes any two of its versions
   SCU-compatible, so bug fixes there are ordinary version bumps.
+- `canton-data-standard-types-v1` holds the types the interface views are
+  built from, and nothing else. It is never smart-contract-upgraded and has no
+  `upgrades:` baseline: treat a change to it as a change to every interface
+  built on it.
 
 ## License
 

@@ -14,7 +14,7 @@ module QuoteConsumer.Trading where
 
 import DataStandard.Codecs.Quote (Quote(..), quoteSchemaVersion, valuesToQuote)
 import DataStandard.DataPointV1
-import DataStandard.Utils (Values)
+import DataStandard.TypesV1 (Values)
 
 import DA.Time (RelTime, subTime)
 

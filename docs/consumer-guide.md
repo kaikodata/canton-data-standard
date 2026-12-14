@@ -10,12 +10,12 @@ from any distributor:
 
 ```yaml
 data-dependencies:
-  - <path-to>/canton-data-standard-utils-v1-0.4.0.dar
+  - <path-to>/canton-data-standard-types-v1-0.4.0.dar
   - <path-to>/canton-data-standard-datapoint-v1-0.4.0.dar
   - <path-to>/canton-data-standard-codecs-0.4.0.dar
 ```
 
-`utils-v1` holds the types. `lookupField` and the other helpers that read a
+`types-v1` holds the types. `lookupField` and the other helpers that read a
 payload are in `canton-data-standard-codecs`, module
 `DataStandard.Codecs.Values`, beside `lookupFieldEither` in
 `DataStandard.Codecs.Lookup`.
@@ -205,7 +205,7 @@ payload and no verifier interface — one long-lived `DistributorKey` contract
 authenticates any number of payloads.
 
 Take `data-dependencies` on the `canton-data-standard-distributor-key-v1` and
-`canton-data-standard-codecs` DARs alongside `utils-v1`. You receive a
+`canton-data-standard-codecs` DARs alongside `types-v1`. You receive a
 `SignedDataPoint` record plus a signature; read the disclosed key through
 `DistributorKey_Fetch`, check the distributor is one you trust, and call the
 library:
