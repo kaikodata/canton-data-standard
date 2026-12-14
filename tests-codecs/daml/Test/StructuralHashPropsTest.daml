@@ -5,7 +5,7 @@
 -- values in `Test.GoldenVectorsTest`.
 --
 -- Three properties are load-bearing, one section each: the constructor tags make
--- the `AnyValue` hash injective across types, map entries hash in code-point key
+-- the `DataValue` hash injective across types, map entries hash in code-point key
 -- order and never in insertion order, and the upgraded-record combinators
 -- tolerate optional fields appended by a later version. A regression in any of
 -- them is a signature-compatibility break.
@@ -21,7 +21,7 @@ import Daml.Script
 import DataStandard.Codecs.StructuralHash
   ( Hash, Hashable(hash), epoch, hashRecord, hashText, hashUpgradedRecord
   , hashUpgradedVariant, hashVariant )
-import DataStandard.TypesV1 (AnyValue(..), InstrumentId(..))
+import DataStandard.TypesV1 (DataValue(..), InstrumentId(..))
 
 expectNe : Text -> Hash -> Hash -> Script ()
 expectNe label a b = assertMsg label (a /= b)
@@ -41,21 +41,21 @@ testUntaggedScalarsCollide = do
   hash (1.5 : Decimal) === hash ("1.5" : Text)
   hash ([] : [Int]) === hash (TM.empty : TextMap Int)
 
--- | The fix: routing every `AnyValue` node through `hashVariant` with its
+-- | The fix: routing every `DataValue` node through `hashVariant` with its
 -- constructor tag separates all seven colliding pairs. Without this, a distributor's
 -- signature over the integer 1 would also be a valid signature over the text "1".
-testTaggedAnyValuesAreDistinct : Script ()
-testTaggedAnyValuesAreDistinct = do
-  expectNe "int vs text" (hash (AVInt 1)) (hash (AVText "1"))
-  expectNe "bool vs text" (hash (AVBool True)) (hash (AVText "true"))
-  expectNe "time vs int" (hash (AVTime epoch)) (hash (AVInt 0))
-  expectNe "date vs int" (hash (AVDate (date 1970 Jan 1))) (hash (AVInt 0))
-  expectNe "date vs time" (hash (AVDate (date 1970 Jan 1))) (hash (AVTime epoch))
-  expectNe "relTime vs int" (hash (AVRelTime (microseconds 0))) (hash (AVInt 0))
-  expectNe "relTime vs time" (hash (AVRelTime (microseconds 0))) (hash (AVTime epoch))
-  expectNe "relTime vs date" (hash (AVRelTime (microseconds 0))) (hash (AVDate (date 1970 Jan 1)))
-  expectNe "decimal vs text" (hash (AVDecimal 1.5)) (hash (AVText "1.5"))
-  expectNe "list vs map" (hash (AVList [])) (hash (AVMap TM.empty))
+testTaggedDataValuesAreDistinct : Script ()
+testTaggedDataValuesAreDistinct = do
+  expectNe "int vs text" (hash (DVInt 1)) (hash (DVText "1"))
+  expectNe "bool vs text" (hash (DVBool True)) (hash (DVText "true"))
+  expectNe "time vs int" (hash (DVTime epoch)) (hash (DVInt 0))
+  expectNe "date vs int" (hash (DVDate (date 1970 Jan 1))) (hash (DVInt 0))
+  expectNe "date vs time" (hash (DVDate (date 1970 Jan 1))) (hash (DVTime epoch))
+  expectNe "relTime vs int" (hash (DVRelTime (microseconds 0))) (hash (DVInt 0))
+  expectNe "relTime vs time" (hash (DVRelTime (microseconds 0))) (hash (DVTime epoch))
+  expectNe "relTime vs date" (hash (DVRelTime (microseconds 0))) (hash (DVDate (date 1970 Jan 1)))
+  expectNe "decimal vs text" (hash (DVDecimal 1.5)) (hash (DVText "1.5"))
+  expectNe "list vs map" (hash (DVList [])) (hash (DVMap TM.empty))
 
 -- | The two identifier constructors carry the same leaves as text and a list,
 -- so they too are told apart only by their tags.
@@ -64,36 +64,36 @@ testTaggedIdentifiersAreDistinct = do
   registry <- allocateParty "Registry"
   let usdcx = InstrumentId with admin = registry, id = "USDCx"
   hash registry === hash (partyToText registry)
-  expectNe "party vs text" (hash (AVParty registry)) (hash (AVText (partyToText registry)))
+  expectNe "party vs text" (hash (DVParty registry)) (hash (DVText (partyToText registry)))
   hash usdcx === hash [partyToText registry, "USDCx"]
   expectNe "instrumentId vs list"
-    (hash (AVInstrumentId usdcx))
-    (hash (AVList [AVText (partyToText registry), AVText "USDCx"]))
+    (hash (DVInstrumentId usdcx))
+    (hash (DVList [DVText (partyToText registry), DVText "USDCx"]))
 
 -- | A null is none of the empty values a distributor might use as a sentinel
 -- for one, and a map entry holding it is not the same payload as the key left
 -- out, nor as the key holding an empty text.
 testNullIsDistinct : Script ()
 testNullIsDistinct = do
-  expectNe "null vs empty text" (hash AVNull) (hash (AVText ""))
-  expectNe "null vs empty list" (hash AVNull) (hash (AVList []))
-  expectNe "null vs empty map" (hash AVNull) (hash (AVMap TM.empty))
-  let base = TM.fromList [("value", AVDecimal 4.51)]
+  expectNe "null vs empty text" (hash DVNull) (hash (DVText ""))
+  expectNe "null vs empty list" (hash DVNull) (hash (DVList []))
+  expectNe "null vs empty map" (hash DVNull) (hash (DVMap TM.empty))
+  let base = TM.fromList [("value", DVDecimal 4.51)]
   expectNe "null entry vs absent key"
-    (hash (AVMap (TM.insert "info" AVNull base))) (hash (AVMap base))
+    (hash (DVMap (TM.insert "info" DVNull base))) (hash (DVMap base))
   expectNe "null entry vs empty text entry"
-    (hash (AVMap (TM.insert "info" AVNull base)))
-    (hash (AVMap (TM.insert "info" (AVText "") base)))
+    (hash (DVMap (TM.insert "info" DVNull base)))
+    (hash (DVMap (TM.insert "info" (DVText "") base)))
   expectNe "null element vs dropped element"
-    (hash (AVList [AVInt 1, AVNull])) (hash (AVList [AVInt 1]))
+    (hash (DVList [DVInt 1, DVNull])) (hash (DVList [DVInt 1]))
 
 -- | The two tagged probes pinned in the vector contract, kept beside the
 -- separation property so the fix is anchored to values and not only to an
 -- inequality that any two distinct hashes would satisfy.
 testTaggedProbeVectors : Script ()
 testTaggedProbeVectors = do
-  (hash (AVInt 1)).value === "5b3f2c5b15bb2d1b2a9e832d6ece111f9dfc8305b9ebc121bb07177ab9dd38c2"
-  (hash (AVText "1")).value === "8a0580b318bfca4823ad25340b530efe218e21962cdbbe43102691715168edd9"
+  (hash (DVInt 1)).value === "5b3f2c5b15bb2d1b2a9e832d6ece111f9dfc8305b9ebc121bb07177ab9dd38c2"
+  (hash (DVText "1")).value === "8a0580b318bfca4823ad25340b530efe218e21962cdbbe43102691715168edd9"
 
 -- | Map entries hash in ascending code-point key order, which coincides with raw
 -- UTF-8 byte order. The astral triple pins the case a UTF-16 code-unit sort gets
@@ -101,9 +101,9 @@ testTaggedProbeVectors = do
 -- it prefixes.
 testKeyOrderIsCodePointOrder : Script ()
 testKeyOrderIsCodePointOrder = do
-  let astral = TM.fromList [("z", AVInt 1), ("\x1F600", AVInt 2), ("\xE000", AVInt 3)]
+  let astral = TM.fromList [("z", DVInt 1), ("\x1F600", DVInt 2), ("\xE000", DVInt 3)]
   map fst (TM.toList astral) === ["z", "\xE000", "\x1F600"]
-  let prefix = TM.fromList [("ab", AVInt 2), ("a", AVInt 1)]
+  let prefix = TM.fromList [("ab", DVInt 2), ("a", DVInt 1)]
   map fst (TM.toList prefix) === ["a", "ab"]
 
 -- | Insertion order never reaches the hash: the same entries assembled in either
@@ -112,9 +112,9 @@ testKeyOrderIsCodePointOrder = do
 -- contents alone.
 testInsertionOrderIsIrrelevant : Script ()
 testInsertionOrderIsIrrelevant = do
-  let forwards = TM.fromList [("a", AVInt 1), ("b", AVInt 2), ("\x1F600", AVInt 3)]
-      backwards = TM.fromList [("\x1F600", AVInt 3), ("b", AVInt 2), ("a", AVInt 1)]
-  hash (AVMap forwards) === hash (AVMap backwards)
+  let forwards = TM.fromList [("a", DVInt 1), ("b", DVInt 2), ("\x1F600", DVInt 3)]
+      backwards = TM.fromList [("\x1F600", DVInt 3), ("b", DVInt 2), ("a", DVInt 1)]
+  hash (DVMap forwards) === hash (DVMap backwards)
 
 -- | A record whose later version appends optional fields keeps its hash while
 -- those fields are unpopulated, however many of them there are. This is what lets

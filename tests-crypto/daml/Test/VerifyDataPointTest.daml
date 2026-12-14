@@ -26,7 +26,7 @@ import DataStandard.Codecs.Envelope
 import DataStandard.Codecs.StructuralHash (epoch)
 import DataStandard.Codecs.Verify (verifyDataPoint, verifyDataPointWith)
 import DataStandard.DistributorKeyV1 (DistributorKeyView(..))
-import DataStandard.TypesV1 (AnyValue(..), SignedDataPoint(..))
+import DataStandard.TypesV1 (DataValue(..), SignedDataPoint(..))
 
 fromMillis : Int -> Time
 fromMillis ms = addRelTime epoch (milliseconds ms)
@@ -44,7 +44,7 @@ goldenPayload = SignedDataPoint with
   publishedAt = t0
   expiresAt = t1
   schemaVersion = "1.0.0"
-  values = TM.fromList [("feedId", AVText "EUR/USD"), ("rate", AVDecimal 1.0875)]
+  values = TM.fromList [("feedId", DVText "EUR/USD"), ("rate", DVDecimal 1.0875)]
 
 -- | The normative root hash of `goldenPayload`, and its signing hash under
 -- `v2-datapoint-hash`.
@@ -109,8 +109,8 @@ testVerifyDataPointHappyPath = do
   v.distributor === f.distributor
   v.publishedAt === t0
   v.schemaVersion === "1.0.0"
-  TM.lookup "feedId" v.values === Some (AVText "EUR/USD")
-  TM.lookup "rate" v.values === Some (AVDecimal 1.0875)
+  TM.lookup "feedId" v.values === Some (DVText "EUR/USD")
+  TM.lookup "rate" v.values === Some (DVDecimal 1.0875)
   v.canonicalHash === goldenPayloadHash
   v.signature === f.signature
   v.publicKey === f.keyPair.publicKey
@@ -158,12 +158,12 @@ testTamperedValuesRejected = do
   f <- setupDataPoint
   let check payload = expectLeft "invalid signature"
         (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 payload f.signature)
-  check (goldenPayload with values = TM.insert "rate" (AVDecimal 1.0876) goldenPayload.values)
-  check (goldenPayload with values = TM.insert "extra" (AVBool True) goldenPayload.values)
+  check (goldenPayload with values = TM.insert "rate" (DVDecimal 1.0876) goldenPayload.values)
+  check (goldenPayload with values = TM.insert "extra" (DVBool True) goldenPayload.values)
   check (goldenPayload with values = TM.delete "rate" goldenPayload.values)
   -- The value's type is part of the hash too, thanks to the constructor tags: the
   -- same rate held as text is a different payload.
-  check (goldenPayload with values = TM.insert "rate" (AVText "1.0875") goldenPayload.values)
+  check (goldenPayload with values = TM.insert "rate" (DVText "1.0875") goldenPayload.values)
 
 -- The schema version is signed, so authentic values cannot be re-presented under a
 -- different schema.
@@ -313,19 +313,19 @@ testNestedPayloadVerifies = do
         expiresAt = t1
         schemaVersion = "index-1.0.0"
         values = TM.fromList
-          [ ("indexId", AVText "KK_IDX")
-          , ("constituents", AVList
-              [ AVMap (TM.fromList [("symbol", AVText "AAA"), ("weight", AVDecimal 0.6)])
-              , AVMap (TM.fromList [("symbol", AVText "BBB"), ("weight", AVDecimal 0.4)])
+          [ ("indexId", DVText "KK_IDX")
+          , ("constituents", DVList
+              [ DVMap (TM.fromList [("symbol", DVText "AAA"), ("weight", DVDecimal 0.6)])
+              , DVMap (TM.fromList [("symbol", DVText "BBB"), ("weight", DVDecimal 0.4)])
               ])
           ]
   signature <- signDataPoint keyPair.privateKey payload
   v <- expectRight (verifyDataPointWith distributor keyPair.publicKey v3DataPointHashCodecId t0 payload signature)
   v.canonicalHash === (hashSignedDataPoint payload).value
   -- Reordering a nested list changes the payload: list order is part of the hash.
-  let reorderedConstituents = AVList
-        [ AVMap (TM.fromList [("symbol", AVText "BBB"), ("weight", AVDecimal 0.4)])
-        , AVMap (TM.fromList [("symbol", AVText "AAA"), ("weight", AVDecimal 0.6)])
+  let reorderedConstituents = DVList
+        [ DVMap (TM.fromList [("symbol", DVText "BBB"), ("weight", DVDecimal 0.4)])
+        , DVMap (TM.fromList [("symbol", DVText "AAA"), ("weight", DVDecimal 0.6)])
         ]
       reordered = payload with
         values = TM.insert "constituents" reorderedConstituents payload.values

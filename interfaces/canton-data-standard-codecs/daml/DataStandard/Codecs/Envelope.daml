@@ -35,7 +35,7 @@ module DataStandard.Codecs.Envelope
   ) where
 
 import DataStandard.Codecs.StructuralHash (Hash, Hashable(hash), hashRecord, hashVariant)
-import DataStandard.TypesV1 (AnyValue(..), SignedDataPoint)
+import DataStandard.TypesV1 (DataValue(..), SignedDataPoint)
 
 -- | The domain-separated envelope's id, as advertised on a
 -- `DistributorKeyView.payloadCodec`, and the one a new key should publish. A
@@ -52,7 +52,7 @@ v2DataPointHashCodecId = "v2-datapoint-hash"
 
 -- | The envelope's root hash: a 4-field record of the validity window, the
 -- schema version and the payload. The payload goes through the tagged
--- `AnyValue` path as a map node, so its field names, value types and nesting
+-- `DataValue` path as a map node, so its field names, value types and nesting
 -- are all part of the hash. Both codecs compute it alike, and it is what a
 -- verified result reports as its `canonicalHash`; the codecs differ only in
 -- what they sign over it (`signingHash`).
@@ -61,7 +61,7 @@ hashSignedDataPoint p = hashRecord
   [ hash p.publishedAt
   , hash p.expiresAt
   , hash p.schemaVersion
-  , hash (AVMap p.values)
+  , hash (DVMap p.values)
   ]
 
 -- | The hash a signature under the given codec commits to, or `None` for a

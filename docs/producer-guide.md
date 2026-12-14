@@ -28,8 +28,8 @@ under it still need, are attached to that
 [GitHub release](https://github.com/kaikodata/canton-data-standard/releases).
 
 Every package in your build takes the same `canton-data-standard-codecs`
-version: each codecs version defines its own `ToAnyValue` and `FromAnyValue`
-classes, so a `ToAnyValue` instance you write against one version is not an
+version: each codecs version defines its own `ToDataValue` and `FromDataValue`
+classes, so a `ToDataValue` instance you write against one version is not an
 instance of another.
 
 ```daml
@@ -69,9 +69,9 @@ The full producer is [`examples/datapoint-producer`](../examples/datapoint-produ
 
 ## The `values` payload
 
-`Values` maps field names to `AnyValue`: the scalars `Int`, `Decimal`, `Text`,
+`Values` maps field names to `DataValue`: the scalars `Int`, `Decimal`, `Text`,
 `Time`, `Date`, `RelTime`, `Bool`, the identifiers `Party` and `InstrumentId`, a
-null (`AVNull`), plus an ordered list and a string-keyed map. Lists and maps
+null (`DVNull`), plus an ordered list and a string-keyed map. Lists and maps
 nest, so a structured payload such as an index's constituents is expressible.
 
 Carry a field your source gives as a calendar date, such as a bond's maturity
@@ -101,13 +101,13 @@ takes a new types package and a new `PublishedDataPoint` built on it, which
 producers and consumers adopt together, since a reader built against an older
 version aborts on a constructor it does not know.
 
-### Optional fields: absent or `AVNull`
+### Optional fields: absent or `DVNull`
 
 A field your source was asked for but has no value for, such as a security that
-lacks a requested field, can be sent as `AVNull` instead of a sentinel like the
+lacks a requested field, can be sent as `DVNull` instead of a sentinel like the
 empty text. `insertField` writes an `Optional` value for you: `Some v` as `v`,
-`None` as `AVNull`. So a schema can declare a field as `Optional Int`, meaning
-it holds an `AVInt` or `AVNull`, and a list can carry gaps:
+`None` as `DVNull`. So a schema can declare a field as `Optional Int`, meaning
+it holds a `DVInt` or `DVNull`, and a list can carry gaps:
 
 ```daml
 values = insertField "bid"    (bid : Optional Decimal)
@@ -115,7 +115,7 @@ values = insertField "bid"    (bid : Optional Decimal)
            TM.empty
 ```
 
-Leaving the key out of the payload and setting it to `AVNull` are two different
+Leaving the key out of the payload and setting it to `DVNull` are two different
 payloads, and they hash differently:
 
 ```
@@ -127,24 +127,24 @@ A map hashes its entries, so the second payload has one more than the first. If
 you sign one form and a consumer rebuilds the payload in the other to check the
 signature, verification fails even though neither side is wrong by its own
 reading. **For every optional field, your schema must state which of the two
-forms it uses**, and you must emit that form every time. Use `AVNull` when the
+forms it uses**, and you must emit that form every time. Use `DVNull` when the
 consumer should know the field was asked for and had no value, and leave the key
 out when the field is simply not part of this publication. Changing a field's
 form is a type change, so it takes a major `schemaVersion`.
 
 Write each form with its own function. `insertField` on an `Optional` writes
-the `AVNull` form; `insertOmittableField` writes the absent form, inserting
+the `DVNull` form; `insertOmittableField` writes the absent form, inserting
 `Some v` as `v` and leaving the key out for `None`:
 
 ```daml
-values = insertField          "bid"  (bid  : Optional Decimal) -- AVNull form
+values = insertField          "bid"  (bid  : Optional Decimal) -- DVNull form
        $ insertOmittableField "info" (info : Optional Text)    -- absent form
            TM.empty
 ```
 
-An optional field is one level of `Optional`. `AVNull` reads as the outer
+An optional field is one level of `Optional`. `DVNull` reads as the outer
 `None` of any nesting, so a field declared `Optional (Optional a)`, or a list of
-them, cannot carry `Some None`: it is written as `AVNull` and reads back as
+them, cannot carry `Some None`: it is written as `DVNull` and reads back as
 `None`. Declare optional fields at `Optional a` for an `a` that is not itself
 optional.
 
@@ -157,7 +157,7 @@ let constituent symbol weight =
 values = insertField "assetPair" assetPair
        $ insertField "price"     price
        $ insertField "constituents"
-           ([constituent "eurc-usd" 0.6, constituent "usdc-usd" 0.4] : [TextMap AnyValue])
+           ([constituent "eurc-usd" 0.6, constituent "usdc-usd" 0.4] : [TextMap DataValue])
            TM.empty
 ```
 
@@ -165,7 +165,7 @@ Document your field names and types per feed, and version that contract with
 `schemaVersion`: patch for documentation or semantics clarifications, minor for
 added fields (unknown fields read as `None`, so existing consumers are
 unaffected), major for a rename, a removal or a type change, including making a
-field optional or switching an optional field between absent and `AVNull`.
+field optional or switching an optional field between absent and `DVNull`.
 
 ## Metadata
 
@@ -297,24 +297,27 @@ Each scalar hashes as a variant of one field under its tag,
 `sha256("<tag>|1|<h>")`, where `h` is the lowercase-hex SHA-256 of the
 scalar's text rendering:
 
-| `AnyValue` | Tag | Rendering |
+| `DataValue` | Tag | Rendering |
 | --- | --- | --- |
-| `AVInt` | `int` | Decimal digits, with a leading `-` when negative: `-5` |
-| `AVDecimal` | `decimal` | Shortest exact form with at least one fractional digit: `65000.0`, `1.0875` |
-| `AVText` | `text` | The text itself, as UTF-8, with no normalisation |
-| `AVBool` | `bool` | `true` or `false` |
-| `AVTime` | `time` | Integer milliseconds since 1970-01-01T00:00:00Z, truncated toward zero: one microsecond before the epoch renders `0`, not `-1`. Carry no finer timestamp |
-| `AVDate` | `date` | Integer days since 1970-01-01: `-1` for 1969-12-31 |
-| `AVRelTime` | `relTime` | Integer microseconds, the duration's full precision: `1500000` for 1.5 seconds, `-1` for minus one microsecond |
-| `AVParty` | `party` | The full party id, hint and namespace: `Registry::1220ab...` |
+| `DVInt` | `int` | Decimal digits, with a leading `-` when negative: `-5` |
+| `DVDecimal` | `decimal` | Shortest exact form with at least one fractional digit: `65000.0`, `1.0875` |
+| `DVText` | `text` | The text itself, as UTF-8, with no normalisation |
+| `DVBool` | `bool` | `true` or `false` |
+| `DVTime` | `time` | Integer milliseconds since 1970-01-01T00:00:00Z, truncated toward zero: one microsecond before the epoch renders `0`, not `-1`. Carry no finer timestamp |
+| `DVDate` | `date` | Integer days since 1970-01-01: `-1` for 1969-12-31 |
+| `DVRelTime` | `relTime` | Integer microseconds, the duration's full precision: `1500000` for 1.5 seconds, `-1` for minus one microsecond |
+| `DVParty` | `party` | The full party id, hint and namespace: `Registry::1220ab...` |
 
 A duration keeps its microseconds where a time is truncated to milliseconds: a
 duration has no epoch, and the distinct tags already keep the two apart, so
 nothing is gained by truncating it. On the ledger API and the JSON API a
 `RelTime` is daml-stdlib's record `{ microseconds : Int }`, not a bare
-integer, so an off-ledger producer submits the duration as that record.
+integer, so an off-ledger producer submits the duration as that record. The
+same APIs name each `DataValue` by its constructor, as in
+`{"tag": "DVText", "value": "BTC"}`. A producer that submitted the `AV*` tags
+before 0.4.0 changes them to `DV*`; its hashes do not change.
 `DataStandard.Codecs.StructuralHash` documents the compound values,
-`AVInstrumentId`, `AVNull`, lists and maps.
+`DVInstrumentId`, `DVNull`, lists and maps.
 
 Keys published under the previous codec id, `v2-datapoint-hash`
 (`v2DataPointHashCodecId`, the value `dataPointHashCodecId` held up to 0.3.0),

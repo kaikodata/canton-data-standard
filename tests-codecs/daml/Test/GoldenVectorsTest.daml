@@ -26,7 +26,7 @@ import DataStandard.Codecs.Envelope
 import DataStandard.Codecs.Quote (Quote(..), quoteSchemaVersion, signedQuote)
 import DataStandard.Codecs.StructuralHash
   ( Hash(..), Hashable(hash), dateToDays, epoch, hashText, timeToMillis )
-import DataStandard.TypesV1 (AnyValue(..), InstrumentId(..), SignedDataPoint(..))
+import DataStandard.TypesV1 (DataValue(..), InstrumentId(..), SignedDataPoint(..))
 
 -- | 2026-01-15T12:30:45Z, the envelope vectors' publication instant. Built from
 -- epoch milliseconds rather than a calendar date, because that is the rendering
@@ -66,20 +66,20 @@ testShowRenderings = do
   convertRelTimeToMicroseconds (microseconds 1500) === 1500
   convertRelTimeToMicroseconds (hours 8) === 28800000000
 
--- | Tagged scalar vectors for `AVInt`, `AVDecimal`, `AVText`, `AVBool` and
--- `AVTime`, with negatives, the empty text and the epoch instant. The other
+-- | Tagged scalar vectors for `DVInt`, `DVDecimal`, `DVText`, `DVBool` and
+-- `DVTime`, with negatives, the empty text and the epoch instant. The other
 -- scalars are pinned in their own tests: `testGoldenPartyAndInstrumentId`,
 -- `testGoldenDate` and `testGoldenRelTime`.
 testGoldenScalars : Script ()
 testGoldenScalars = do
-  (hash (AVInt 42)).value === "fbc765b8955607095f92d0ba970ba6e86750bfb205c571f556cb381769f91918"
-  (hash (AVInt (-5))).value === "5b643cbb8f67a1eab5f073e71c9f674a170162d4581d52c4787d3e223202fe4e"
-  (hash (AVDecimal 1.0875)).value === "213e2cdace532d6887c5c46d7f45b05ead8d2d51ab3bb7bf03372a172e6e98a1"
-  (hash (AVDecimal 65000.0)).value === "a2bb331f14bafc288a8988105e60be2dd290cc6a7e7adc8dfadc52bd27279f80"
-  (hash (AVText "EUR/USD")).value === "657d9605f00be8259279880447a5889be12f4c2d968722609e56c289ed0c4751"
-  (hash (AVText "")).value === "211468a63cd5d4a03977b9f390cd347d19aca0ac7dcb82d8dd93060c66a07ae1"
-  (hash (AVBool True)).value === "13c46a363e251ace723eded1568faddac200fcc9b576881e9bdda466bdbf3e05"
-  (hash (AVTime epoch)).value === "ef2eaacbb2b364f08d4c216f5d35cd6b73f9d891075a8f26acd3e293221db407"
+  (hash (DVInt 42)).value === "fbc765b8955607095f92d0ba970ba6e86750bfb205c571f556cb381769f91918"
+  (hash (DVInt (-5))).value === "5b643cbb8f67a1eab5f073e71c9f674a170162d4581d52c4787d3e223202fe4e"
+  (hash (DVDecimal 1.0875)).value === "213e2cdace532d6887c5c46d7f45b05ead8d2d51ab3bb7bf03372a172e6e98a1"
+  (hash (DVDecimal 65000.0)).value === "a2bb331f14bafc288a8988105e60be2dd290cc6a7e7adc8dfadc52bd27279f80"
+  (hash (DVText "EUR/USD")).value === "657d9605f00be8259279880447a5889be12f4c2d968722609e56c289ed0c4751"
+  (hash (DVText "")).value === "211468a63cd5d4a03977b9f390cd347d19aca0ac7dcb82d8dd93060c66a07ae1"
+  (hash (DVBool True)).value === "13c46a363e251ace723eded1568faddac200fcc9b576881e9bdda466bdbf3e05"
+  (hash (DVTime epoch)).value === "ef2eaacbb2b364f08d4c216f5d35cd6b73f9d891075a8f26acd3e293221db407"
 
 -- | A fixed party id: a hint plus a `1220`-prefixed namespace fingerprint, the
 -- shape every Canton 3.x party id takes. Parsed rather than allocated, so the
@@ -97,14 +97,14 @@ testGoldenPartyAndInstrumentId : Script ()
 testGoldenPartyAndInstrumentId = do
   partyToText registry === "Registry::1220abababababababababababababababababababababababababababababababab"
   let usdcx = InstrumentId with admin = registry, id = "USDCx"
-  (hash (AVParty registry)).value === "8adf9846dd1546aabd7a5bf407c32384baf850993a1771fdf75d723d1a2b60d2"
-  (hash (AVInstrumentId usdcx)).value === "b94d880aad801667d6745f1f17bf0b005e8ebc7ec1d99e0198fa666398a8c3f1"
+  (hash (DVParty registry)).value === "8adf9846dd1546aabd7a5bf407c32384baf850993a1771fdf75d723d1a2b60d2"
+  (hash (DVInstrumentId usdcx)).value === "b94d880aad801667d6745f1f17bf0b005e8ebc7ec1d99e0198fa666398a8c3f1"
   let values = TM.fromList
-        [ ("instrument", AVInstrumentId usdcx)
-        , ("price", AVDecimal 1.0001)
-        , ("registry", AVParty registry)
+        [ ("instrument", DVInstrumentId usdcx)
+        , ("price", DVDecimal 1.0001)
+        , ("registry", DVParty registry)
         ]
-  (hash (AVMap values)).value === "336260e794b4e16f85d72ca64a6adcffbdae3f333c69f4927bedfd4ab99c8dea"
+  (hash (DVMap values)).value === "336260e794b4e16f85d72ca64a6adcffbdae3f333c69f4927bedfd4ab99c8dea"
 
 -- | A date hashes as its integer day count since 1970-01-01 under the `date`
 -- tag, so the epoch date and the day before it pin the zero and negative
@@ -112,15 +112,15 @@ testGoldenPartyAndInstrumentId = do
 -- calendar dates the provider gives without a time of day, beside a price.
 testGoldenDate : Script ()
 testGoldenDate = do
-  (hash (AVDate (date 1970 Jan 1))).value === "a2f99be9203bc7f1eb034cfbb27aa7e14d7c5f445e8f7c8919624db2df8f1cfe"
-  (hash (AVDate (date 1969 Dec 31))).value === "cbae3e1b5038b8d8498c4e54087466b4d2e9ac8692a29052130a3e2ae6a046d4"
-  (hash (AVDate (date 2026 Jan 15))).value === "9095b23645cb4d3bd569dc4f120e5879dd9f899f318b7da2e310b166ad720bd1"
+  (hash (DVDate (date 1970 Jan 1))).value === "a2f99be9203bc7f1eb034cfbb27aa7e14d7c5f445e8f7c8919624db2df8f1cfe"
+  (hash (DVDate (date 1969 Dec 31))).value === "cbae3e1b5038b8d8498c4e54087466b4d2e9ac8692a29052130a3e2ae6a046d4"
+  (hash (DVDate (date 2026 Jan 15))).value === "9095b23645cb4d3bd569dc4f120e5879dd9f899f318b7da2e310b166ad720bd1"
   let values = TM.fromList
-        [ ("exDividendDate", AVDate (date 2026 Mar 13))
-        , ("maturityDate", AVDate (date 2035 Nov 15))
-        , ("price", AVDecimal 98.4375)
+        [ ("exDividendDate", DVDate (date 2026 Mar 13))
+        , ("maturityDate", DVDate (date 2035 Nov 15))
+        , ("price", DVDecimal 98.4375)
         ]
-  (hash (AVMap values)).value === "56201bbf1f6ba12d521c28e60fa05850c582abf081b2375ae58bdc7f24982788"
+  (hash (DVMap values)).value === "56201bbf1f6ba12d521c28e60fa05850c582abf081b2375ae58bdc7f24982788"
 
 -- | A duration hashes as its integer microsecond count under the `relTime` tag.
 -- Zero and minus one pin the zero and negative renderings, and 1500 pins that
@@ -129,57 +129,57 @@ testGoldenDate = do
 -- accrues over, and the instant of the next funding.
 testGoldenRelTime : Script ()
 testGoldenRelTime = do
-  (hash (AVRelTime (microseconds 0))).value === "b20336ff69b78ff6de0a967cc176575dae54ed49303759ee16ea217e9b96242c"
-  (hash (AVRelTime (microseconds (-1)))).value === "1509a2a2993c9d4c36acc48a968a2c1759329384eb16344fd0f41c83d043eab3"
-  (hash (AVRelTime (microseconds 1500))).value === "31f280bad1ea80dcb7a1d73e85a0f860e43c9e07c6d538877b26a6cea000b08a"
-  (hash (AVRelTime (hours 8))).value === "cc437f987ad02a3f817200b6c6e601357db6862c8a7243a373957221f37f82a2"
+  (hash (DVRelTime (microseconds 0))).value === "b20336ff69b78ff6de0a967cc176575dae54ed49303759ee16ea217e9b96242c"
+  (hash (DVRelTime (microseconds (-1)))).value === "1509a2a2993c9d4c36acc48a968a2c1759329384eb16344fd0f41c83d043eab3"
+  (hash (DVRelTime (microseconds 1500))).value === "31f280bad1ea80dcb7a1d73e85a0f860e43c9e07c6d538877b26a6cea000b08a"
+  (hash (DVRelTime (hours 8))).value === "cc437f987ad02a3f817200b6c6e601357db6862c8a7243a373957221f37f82a2"
   let values = TM.fromList
-        [ ("fundingInterval", AVRelTime (hours 8))
-        , ("fundingRate", AVDecimal 0.0001)
-        , ("nextFundingTime", AVTime (fromMillis 1768492800000))
+        [ ("fundingInterval", DVRelTime (hours 8))
+        , ("fundingRate", DVDecimal 0.0001)
+        , ("nextFundingTime", DVTime (fromMillis 1768492800000))
         ]
-  (hash (AVMap values)).value === "2329b0a0980edbb405a6b5bef0e927afffe75c243519cb286772cb0acc595d77"
+  (hash (DVMap values)).value === "2329b0a0980edbb405a6b5bef0e927afffe75c243519cb286772cb0acc595d77"
 
 -- | A null hashes as the `null` tag with no fields, `sha256("null|0")`. The two
 -- map vectors are one observation written both ways an optional field can be:
--- with `info` absent and with `info` set to `AVNull`. Their hashes differ, which
+-- with `info` absent and with `info` set to `DVNull`. Their hashes differ, which
 -- is why a schema fixes one form per optional field. The list vector is a
--- series with a gap, which only `AVNull` can express.
+-- series with a gap, which only `DVNull` can express.
 testGoldenNull : Script ()
 testGoldenNull = do
   dateToDays (date 2026 Aug 1) === 20666
-  (hash AVNull).value === "0f9b5a7e1640ac324ace7b13acb836f5f2e28c782aef5be9ac97823a402d7376"
+  (hash DVNull).value === "0f9b5a7e1640ac324ace7b13acb836f5f2e28c782aef5be9ac97823a402d7376"
   let absent = TM.fromList
-        [ ("date", AVDate (date 2026 Aug 1))
-        , ("value", AVDecimal 4.51)
+        [ ("date", DVDate (date 2026 Aug 1))
+        , ("value", DVDecimal 4.51)
         ]
-  (hash (AVMap absent)).value === "40912db756996f1d5b6f871d717da6448cd36fb2b475098caef42c9dc36b168e"
-  (hash (AVMap (TM.insert "info" AVNull absent))).value === "110fa202c014a4dd7d915926b6c29bf7447d6de1d107e3747122ddf96d727f76"
-  (hash (AVList [AVDecimal 4.51, AVNull, AVDecimal 4.53])).value === "88c1b4e04a38909766fb569360fd2296ec919188139a4e8293210ab634a5e604"
+  (hash (DVMap absent)).value === "40912db756996f1d5b6f871d717da6448cd36fb2b475098caef42c9dc36b168e"
+  (hash (DVMap (TM.insert "info" DVNull absent))).value === "110fa202c014a4dd7d915926b6c29bf7447d6de1d107e3747122ddf96d727f76"
+  (hash (DVList [DVDecimal 4.51, DVNull, DVDecimal 4.53])).value === "88c1b4e04a38909766fb569360fd2296ec919188139a4e8293210ab634a5e604"
 
 -- | A flat map of one value of every scalar type, including negatives.
 testGoldenFlat : Script ()
 testGoldenFlat = do
   let values = TM.fromList
-        [ ("t", AVText "hi")
-        , ("b", AVBool True)
-        , ("i", AVInt (-5))
-        , ("d", AVDecimal (-12.5))
-        , ("w", AVTime epoch)
+        [ ("t", DVText "hi")
+        , ("b", DVBool True)
+        , ("i", DVInt (-5))
+        , ("d", DVDecimal (-12.5))
+        , ("w", DVTime epoch)
         ]
-  (hash (AVMap values)).value === "61f6c963bfa4269ddb4a57f4bf8f606d5a6097370d437c934cd3fefc8e728c4e"
+  (hash (DVMap values)).value === "61f6c963bfa4269ddb4a57f4bf8f606d5a6097370d437c934cd3fefc8e728c4e"
 
 -- | A list of maps, the index-constituents shape: the vector that exercises
 -- recursion through both container kinds at once.
 testGoldenNested : Script ()
 testGoldenNested = do
   let values = TM.fromList
-        [ ("constituents", AVList
-            [ AVMap (TM.fromList [("symbol", AVText "AAA"), ("weight", AVDecimal 0.6)])
-            , AVMap (TM.fromList [("symbol", AVText "BBB"), ("weight", AVDecimal 0.4)])
+        [ ("constituents", DVList
+            [ DVMap (TM.fromList [("symbol", DVText "AAA"), ("weight", DVDecimal 0.6)])
+            , DVMap (TM.fromList [("symbol", DVText "BBB"), ("weight", DVDecimal 0.4)])
             ])
         ]
-  (hash (AVMap values)).value === "4831df89730ffabc463ad33223e7ac285cec422ae6853bc0ad8018123f636e7c"
+  (hash (DVMap values)).value === "4831df89730ffabc463ad33223e7ac285cec422ae6853bc0ad8018123f636e7c"
 
 -- | Astral-plane and prefix-pair keys: the sort-order lock. "z" (U+007A) sorts
 -- before U+E000 (private use) sorts before U+1F600 (GRINNING FACE) in code-point
@@ -188,19 +188,19 @@ testGoldenNested = do
 -- produce a different hash, so this vector is the one that catches it.
 testGoldenKeyOrder : Script ()
 testGoldenKeyOrder = do
-  let astral = TM.fromList [("z", AVInt 1), ("\x1F600", AVInt 2), ("\xE000", AVInt 3)]
-  (hash (AVMap astral)).value === "40f79fe9fff386ffcd3b43e99bad2e09885e7de46373f5030edd105fcae3bb47"
-  let prefix = TM.fromList [("ab", AVInt 2), ("a", AVInt 1)]
-  (hash (AVMap prefix)).value === "24bb64d58548c367e1a291e7157b2d0d9928feafa0248791411d979ffb329475"
+  let astral = TM.fromList [("z", DVInt 1), ("\x1F600", DVInt 2), ("\xE000", DVInt 3)]
+  (hash (DVMap astral)).value === "40f79fe9fff386ffcd3b43e99bad2e09885e7de46373f5030edd105fcae3bb47"
+  let prefix = TM.fromList [("ab", DVInt 2), ("a", DVInt 1)]
+  (hash (DVMap prefix)).value === "24bb64d58548c367e1a291e7157b2d0d9928feafa0248791411d979ffb329475"
 
 -- | An empty list and an empty map, each pinned. They are distinct only because
 -- of the constructor tags; without them both would hash as the empty list.
 testGoldenEmptyContainers : Script ()
 testGoldenEmptyContainers = do
-  let emptyList = TM.fromList [("x", AVList [])]
-      emptyMap = TM.fromList [("x", AVMap TM.empty)]
-  (hash (AVMap emptyList)).value === "1adbed55b769d9d21cd806bf447a31697295b7557d19c2d7d796aedf36338239"
-  (hash (AVMap emptyMap)).value === "027de5bc84e5f13ca54b3c88071f916820269b8db5f62375ffb3a995936280fa"
+  let emptyList = TM.fromList [("x", DVList [])]
+      emptyMap = TM.fromList [("x", DVMap TM.empty)]
+  (hash (DVMap emptyList)).value === "1adbed55b769d9d21cd806bf447a31697295b7557d19c2d7d796aedf36338239"
+  (hash (DVMap emptyMap)).value === "027de5bc84e5f13ca54b3c88071f916820269b8db5f62375ffb3a995936280fa"
 
 -- | The data point envelope over a EUR/USD reference rate: the vector an external
 -- signer's end-to-end test targets, and the payload the Python-produced signature
@@ -211,7 +211,7 @@ testGoldenDataPointEnvelope = do
         publishedAt = t0
         expiresAt = t1
         schemaVersion = "1.0.0"
-        values = TM.fromList [("feedId", AVText "EUR/USD"), ("rate", AVDecimal 1.0875)]
+        values = TM.fromList [("feedId", DVText "EUR/USD"), ("rate", DVDecimal 1.0875)]
   (hashSignedDataPoint payload).value === "1ac5fa4ba0227c3e348464699c40b5f313ffbae4c12943e544d2e44d176b575c"
 
 -- | A quote on the data point envelope: the normative vector for a signed quote,
@@ -271,7 +271,7 @@ testGoldenV3SigningHashes = do
         publishedAt = t0
         expiresAt = t1
         schemaVersion = "1.0.0"
-        values = TM.fromList [("feedId", AVText "EUR/USD"), ("rate", AVDecimal 1.0875)]
+        values = TM.fromList [("feedId", DVText "EUR/USD"), ("rate", DVDecimal 1.0875)]
       quote = signedQuote t0 t1 Quote with feedId = "BTC/USD", price = 65000.0, priceTime = t0
       goQuote = signedQuote (fromMillis 1717000005000) (fromMillis 1717000605000) Quote with
         feedId = "KK_RFR_EURUSD"

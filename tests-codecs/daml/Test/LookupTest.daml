@@ -18,34 +18,34 @@ import Daml.Script
 import DataStandard.Codecs.Lookup
   (ExpectedType, LookupError(..), lookupFieldEither, lookupOmittableFieldEither)
 import DataStandard.Codecs.StructuralHash (epoch)
-import DataStandard.Codecs.Values (FromAnyValue, insertField, lookupField)
-import DataStandard.TypesV1 (AnyValue(..), InstrumentId(..), Values)
+import DataStandard.Codecs.Values (FromDataValue, insertField, lookupField)
+import DataStandard.TypesV1 (DataValue(..), InstrumentId(..), Values)
 
 sampleTime : Time
 sampleTime = addRelTime epoch (milliseconds 1768480245000)
 
 sample : Values
 sample = TM.fromList
-  [ ("i", AVInt 42)
-  , ("d", AVDecimal 1.0432)
-  , ("t", AVText "eurc-usd")
-  , ("ts", AVTime sampleTime)
-  , ("b", AVBool True)
-  , ("day", AVDate (date 2027 Mar 19))
-  , ("interval", AVRelTime (hours 8))
-  , ("xs", AVList [AVInt 1, AVInt 2])
-  , ("mixed", AVList [AVInt 1, AVText "one"])
-  , ("empty", AVList [])
-  , ("weights", AVMap (TM.fromList [("btc", AVDecimal 0.6), ("eth", AVDecimal 0.4)]))
-  , ("nested", AVMap (TM.fromList [("a", AVList [AVInt 1])]))
-  , ("none", AVNull)
-  , ("gaps", AVList [AVDecimal 4.51, AVNull, AVDecimal 4.53])
-  , ("nulls", AVList [AVNull, AVNull])
-  , ("bids", AVMap (TM.fromList [("btc", AVMap TM.empty), ("eth", AVNull)]))
-  , ("ragged", AVList [AVList [AVInt 1], AVList [AVInt 2, AVNull]])
-  , ("rows", AVList [AVList [AVDecimal 4.51, AVNull], AVNull])
-  , ("sparse", AVList [AVList [], AVList [AVInt 1]])
-  , ("grid", AVList [AVList [AVInt 1], AVList [AVText "one"]])
+  [ ("i", DVInt 42)
+  , ("d", DVDecimal 1.0432)
+  , ("t", DVText "eurc-usd")
+  , ("ts", DVTime sampleTime)
+  , ("b", DVBool True)
+  , ("day", DVDate (date 2027 Mar 19))
+  , ("interval", DVRelTime (hours 8))
+  , ("xs", DVList [DVInt 1, DVInt 2])
+  , ("mixed", DVList [DVInt 1, DVText "one"])
+  , ("empty", DVList [])
+  , ("weights", DVMap (TM.fromList [("btc", DVDecimal 0.6), ("eth", DVDecimal 0.4)]))
+  , ("nested", DVMap (TM.fromList [("a", DVList [DVInt 1])]))
+  , ("none", DVNull)
+  , ("gaps", DVList [DVDecimal 4.51, DVNull, DVDecimal 4.53])
+  , ("nulls", DVList [DVNull, DVNull])
+  , ("bids", DVMap (TM.fromList [("btc", DVMap TM.empty), ("eth", DVNull)]))
+  , ("ragged", DVList [DVList [DVInt 1], DVList [DVInt 2, DVNull]])
+  , ("rows", DVList [DVList [DVDecimal 4.51, DVNull], DVNull])
+  , ("sparse", DVList [DVList [], DVList [DVInt 1]])
+  , ("grid", DVList [DVList [DVInt 1], DVList [DVText "one"]])
   ]
 
 -- | A field present at the requested type comes back as `Right`.
@@ -62,15 +62,15 @@ testFound = do
   (lookupFieldEither "empty" sample : Either LookupError [Text]) === Right []
   (lookupFieldEither "weights" sample : Either LookupError (TextMap Decimal))
     === Right (TM.fromList [("btc", 0.6), ("eth", 0.4)])
-  lookupFieldEither "mixed" sample === Right [AVInt 1, AVText "one"]
-  lookupFieldEither "none" sample === Right AVNull
+  lookupFieldEither "mixed" sample === Right [DVInt 1, DVText "one"]
+  lookupFieldEither "none" sample === Right DVNull
 
 -- | A key the payload does not carry is `Missing`, whatever type was asked for.
 testMissing : Script ()
 testMissing = do
   (lookupFieldEither "absent" sample : Either LookupError Int) === Left Missing
   (lookupFieldEither "absent" sample : Either LookupError [TextMap Text]) === Left Missing
-  (lookupFieldEither "absent" TM.empty : Either LookupError AnyValue) === Left Missing
+  (lookupFieldEither "absent" TM.empty : Either LookupError DataValue) === Left Missing
 
 -- | A field held at another type is `WrongType`, naming both types, and is
 -- never coerced: not `Int` to `Decimal`, `Time` to `Date` or `RelTime`, nor
@@ -95,7 +95,7 @@ testWrongTypeScalar = do
     === Left WrongType with expected = "InstrumentId"; actual = "Bool"
 
 -- | Lists and maps are named by their element type, so a mismatch inside one
--- is visible in the message; mixed elements read as `AnyValue`.
+-- is visible in the message; mixed elements read as `DataValue`.
 testWrongTypeCompound : Script ()
 testWrongTypeCompound = do
   (lookupFieldEither "xs" sample : Either LookupError Int)
@@ -103,9 +103,9 @@ testWrongTypeCompound = do
   (lookupFieldEither "xs" sample : Either LookupError [Text])
     === Left WrongType with expected = "[Text]"; actual = "[Int]"
   (lookupFieldEither "mixed" sample : Either LookupError [Int])
-    === Left WrongType with expected = "[Int]"; actual = "[AnyValue]"
+    === Left WrongType with expected = "[Int]"; actual = "[DataValue]"
   (lookupFieldEither "empty" sample : Either LookupError Text)
-    === Left WrongType with expected = "Text"; actual = "[AnyValue]"
+    === Left WrongType with expected = "Text"; actual = "[DataValue]"
   (lookupFieldEither "weights" sample : Either LookupError (TextMap Int))
     === Left WrongType with expected = "TextMap Int"; actual = "TextMap Decimal"
   (lookupFieldEither "nested" sample : Either LookupError (TextMap (TextMap Int)))
@@ -113,7 +113,7 @@ testWrongTypeCompound = do
   (lookupFieldEither "weights" sample : Either LookupError [TextMap Decimal])
     === Left WrongType with expected = "[TextMap Decimal]"; actual = "TextMap Decimal"
 
--- | A field read as `Optional a` is `Right None` for `AVNull` and `Right Some`
+-- | A field read as `Optional a` is `Right None` for `DVNull` and `Right Some`
 -- for a value at `a`. An absent key stays `Missing`: an optional field still
 -- has one form, and a payload using the other is reported, not absorbed.
 testOptional : Script ()
@@ -127,7 +127,7 @@ testOptional = do
   (lookupFieldEither "weights" sample : Either LookupError (Optional (TextMap Int)))
     === Left WrongType with expected = "Optional (TextMap Int)"; actual = "TextMap Decimal"
 
--- | `AVNull` read at a type that is not `Optional` is `NoValue`, whatever the
+-- | `DVNull` read at a type that is not `Optional` is `NoValue`, whatever the
 -- type: the field was sent without a value, which is neither of the other two
 -- failures.
 testNoValue : Script ()
@@ -136,7 +136,7 @@ testNoValue = do
   (lookupFieldEither "none" sample : Either LookupError Text) === Left NoValue
   (lookupFieldEither "none" sample : Either LookupError [Decimal]) === Left NoValue
 
--- | Inside a list or map, `AVNull` beside one other type names the collection
+-- | Inside a list or map, `DVNull` beside one other type names the collection
 -- after that type's `Optional`, so a series with gaps read as plain `[Decimal]`
 -- says what it holds. A collection of nulls alone holds `Null`.
 testWrongTypeWithNulls : Script ()
@@ -146,7 +146,7 @@ testWrongTypeWithNulls = do
   (lookupFieldEither "nulls" sample : Either LookupError [Int])
     === Left WrongType with expected = "[Int]"; actual = "[Null]"
   (lookupFieldEither "bids" sample : Either LookupError (TextMap (TextMap Int)))
-    === Left WrongType with expected = "TextMap (TextMap Int)"; actual = "TextMap (Optional (TextMap AnyValue))"
+    === Left WrongType with expected = "TextMap (TextMap Int)"; actual = "TextMap (Optional (TextMap DataValue))"
   (lookupFieldEither "gaps" sample : Either LookupError [Optional Int])
     === Left WrongType with expected = "[Optional Int]"; actual = "[Optional Decimal]"
 
@@ -165,7 +165,7 @@ testNestedCollectionNames = do
     === Left WrongType with expected = "[Int]"; actual = "[[Int]]"
   lookupFieldEither "sparse" sample === Right ([[], [1]] : [[Int]])
   (lookupFieldEither "grid" sample : Either LookupError [Int])
-    === Left WrongType with expected = "[Int]"; actual = "[[AnyValue]]"
+    === Left WrongType with expected = "[Int]"; actual = "[[DataValue]]"
   (lookupFieldEither "t" sample : Either LookupError (Optional [Optional Int]))
     === Left WrongType with expected = "Optional [Optional Int]"; actual = "Text"
   (lookupFieldEither "t" sample : Either LookupError (TextMap [Optional Int]))
@@ -199,9 +199,9 @@ testAgreesWithLookupField = do
   agree (None : Optional RelTime) payload
   agree (None : Optional Party) payload
   agree (None : Optional InstrumentId) payload
-  agree (None : Optional AnyValue) payload
+  agree (None : Optional DataValue) payload
   agree (None : Optional [Int]) payload
-  agree (None : Optional [AnyValue]) payload
+  agree (None : Optional [DataValue]) payload
   agree (None : Optional (TextMap Decimal)) payload
   agree (None : Optional (TextMap [Int])) payload
   agree (None : Optional (Optional Int)) payload
@@ -210,6 +210,6 @@ testAgreesWithLookupField = do
   agree (None : Optional [[Optional Int]]) payload
   agree (None : Optional [[Int]]) payload
 
-agree : forall v. (FromAnyValue v, ExpectedType v, Eq v, Show v) => Optional v -> Values -> Script ()
+agree : forall v. (FromDataValue v, ExpectedType v, Eq v, Show v) => Optional v -> Values -> Script ()
 agree _ payload = forA_ ("absent" :: map fst (TM.toList payload)) $ \key ->
   eitherToOptional (lookupFieldEither @v key payload) === lookupField @v key payload

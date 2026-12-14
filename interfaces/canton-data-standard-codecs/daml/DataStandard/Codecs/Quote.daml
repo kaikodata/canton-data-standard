@@ -25,7 +25,7 @@ module DataStandard.Codecs.Quote
 
 import qualified DA.TextMap as TM
 
-import DataStandard.TypesV1 (AnyValue(..), SignedDataPoint(..), Values, VerifiedDataPoint)
+import DataStandard.TypesV1 (DataValue(..), SignedDataPoint(..), Values, VerifiedDataPoint)
 
 -- | A single price for a named feed, observed at a market instant: the economic
 -- content of a quote and no more. Provenance — who published it and when — is
@@ -75,9 +75,9 @@ priceTimeField = "priceTime"
 -- `valuesToQuote` on every quote.
 quoteToValues : Quote -> Values
 quoteToValues q = TM.fromList
-  [ (feedIdField, AVText q.feedId)
-  , (priceField, AVDecimal q.price)
-  , (priceTimeField, AVTime q.priceTime)
+  [ (feedIdField, DVText q.feedId)
+  , (priceField, DVDecimal q.price)
+  , (priceTimeField, DVTime q.priceTime)
   ]
 
 -- | Read a quote back out of a payload, or explain why the payload is not one.
@@ -93,7 +93,7 @@ valuesToQuote values = do
     (extra :: _) -> Left ("unexpected field: " <> extra)
     [] -> Right (Quote with feedId, price, priceTime)
   where
-    require : Text -> Either Text AnyValue
+    require : Text -> Either Text DataValue
     require key = case TM.lookup key values of
       None -> Left ("missing field: " <> key)
       Some v -> Right v
@@ -104,19 +104,19 @@ valuesToQuote values = do
     requireText key = do
       v <- require key
       case v of
-        AVText t -> Right t
+        DVText t -> Right t
         _ -> wrongType key
 
     requireDecimal key = do
       v <- require key
       case v of
-        AVDecimal d -> Right d
+        DVDecimal d -> Right d
         _ -> wrongType key
 
     requireTime key = do
       v <- require key
       case v of
-        AVTime t -> Right t
+        DVTime t -> Right t
         _ -> wrongType key
 
 -- | The envelope a distributor signs to deliver a quote over the pull path: an

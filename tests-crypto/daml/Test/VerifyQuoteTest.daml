@@ -32,7 +32,7 @@ import DataStandard.Codecs.Quote
 import DataStandard.Codecs.StructuralHash (epoch)
 import DataStandard.Codecs.Verify (verifyDataPoint, verifyDataPointWith)
 import DataStandard.DistributorKeyV1 (DistributorKeyView(..))
-import DataStandard.TypesV1 (AnyValue(..), SignedDataPoint(..))
+import DataStandard.TypesV1 (DataValue(..), SignedDataPoint(..))
 
 fromMillis : Int -> Time
 fromMillis ms = addRelTime epoch (milliseconds ms)
@@ -181,7 +181,7 @@ testVerifiedNonQuoteDoesNotDecode = do
         publishedAt = t0
         expiresAt = t1
         schemaVersion = "1.0.0"
-        values = TM.fromList [("feedId", AVText "EUR/USD"), ("rate", AVDecimal 1.0875)]
+        values = TM.fromList [("feedId", DVText "EUR/USD"), ("rate", DVDecimal 1.0875)]
   signature <- signPayload keyPair.privateKey payload
   v <- expectRight (verifyDataPointWith distributor keyPair.publicKey v3DataPointHashCodecId t0 payload signature)
   expectLeft "unexpected schema version: 1.0.0" (verifiedQuote v)

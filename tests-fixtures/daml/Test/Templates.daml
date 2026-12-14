@@ -39,7 +39,7 @@ template TestFeed
         publishedAt   = at
         schemaVersion = "1.0.0"
         values        = TM.fromList
-          [ ("feedId", AVText feedId)
-          , ("rate",   AVDecimal rate)
+          [ ("feedId", DVText feedId)
+          , ("rate",   DVDecimal rate)
           ]
         metadata      = meta
