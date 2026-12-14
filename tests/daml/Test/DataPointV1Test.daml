@@ -29,8 +29,8 @@ testSubscriberReadsViewThroughInterface = do
   v.distributor   === oracle
   v.publishedAt   === now
   v.schemaVersion === "1.0.0"
-  TM.lookup "feedId" v.values === Some (AVText "eurc-usd")
-  TM.lookup "rate"   v.values === Some (AVDecimal 1.0432)
+  TM.lookup "feedId" v.values === Some (DVText "eurc-usd")
+  TM.lookup "rate"   v.values === Some (DVDecimal 1.0432)
 
 testMetadataKeysAreReadableAndIgnorable : Script ()
 testMetadataKeysAreReadableAndIgnorable = do
@@ -71,7 +71,7 @@ testNonStakeholderReadsViaDisclosedFetch = do
     exerciseCmd (toInterfaceContractId @PublishedDataPoint feedCid)
       PublishedDataPoint_Fetch with actor = reader
   v.distributor === oracle
-  TM.lookup "rate" v.values === Some (AVDecimal 1.0432)
+  TM.lookup "rate" v.values === Some (DVDecimal 1.0432)
   active <- queryContractId oracle feedCid
   assertMsg "published contract must survive a fetch" (isSome active)
 

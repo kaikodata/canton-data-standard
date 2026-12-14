@@ -25,8 +25,8 @@ previous version, and so its identity.
   the package does not implement), and `signingHashOfRoot`, the same from a
   root hash alone, which re-verifies stored evidence from its `canonicalHash`
   and the key's codec id.
-- `canton-data-standard-types-v1` — `AnyValue` gains `AVRelTime`, a duration
-  such as a funding interval or a tenor, with `ToAnyValue`/`FromAnyValue`
+- `canton-data-standard-types-v1` — `DataValue` gains `DVRelTime`, a duration
+  such as a funding interval or a tenor, with `ToDataValue`/`FromDataValue`
   instances in `DataStandard.Codecs.Values` and the type name `RelTime` in
   `lookupFieldEither`'s errors.
 - `canton-data-standard-codecs` — structural hash tag `relTime`, the duration
@@ -47,22 +47,39 @@ previous version, and so its identity.
   `upgrades:` baseline, and `make upgrade-check`, which checked only this
   package, is removed from the Makefile and from `make ci` together with
   `upgrade-baselines/`. The types themselves are unchanged apart from
-  `AVRelTime`, and the structural hash does not depend on package or module
-  names, so payloads and their hashes are too. Code importing
+  `DVRelTime` and the `AnyValue` to `DataValue` rename below, and the
+  structural hash does not depend on package or module names, so hashes are
+  unchanged too. Code importing
   `DataStandard.Utils` imports `DataStandard.TypesV1`, and a `data-dependency`
   on the `canton-data-standard-utils-v1` DAR becomes one on
   `canton-data-standard-types-v1`.
 - **Breaking:** the helper code moves from `canton-data-standard-utils-v1` to
   `canton-data-standard-codecs`, new module `DataStandard.Codecs.Values`: the
-  `ToAnyValue` and `FromAnyValue` classes and their instances, `insertField`,
+  `ToDataValue` and `FromDataValue` classes and their instances, `insertField`,
   `insertOmittableField`, `lookupField`, `emptyMetadata`, `sequenceOptional`
-  and `traverseTextMap`. Names, signatures and behaviour are unchanged, so
-  payloads and their hashes are too. The types package now holds type
+  and `traverseTextMap`. Apart from the `AnyValue` to `DataValue` rename
+  below, names, signatures and behaviour are unchanged, so hashes are too.
+  The types package now holds type
   definitions only, so a fix to a helper ships as a codecs release and never touches the
   types every interface package depends on. Code calling a helper imports it
   from `DataStandard.Codecs.Values` instead of `DataStandard.Utils`, and a
   push-path producer or consumer that calls one gains a `data-dependency` on
   `canton-data-standard-codecs`, which it did not need before.
+- **Breaking:** the value type `AnyValue` is renamed `DataValue`, so it can be
+  in scope beside the token standard's `Splice.Api.Token.MetadataV1.AnyValue`
+  without a qualified import. Its constructors keep their meaning and change
+  prefix from `AV` to `DV` (`AVInt` becomes `DVInt`, `AVNull` becomes
+  `DVNull`, and so on, `DVInstrumentId` included). In
+  `canton-data-standard-codecs`, the `ToAnyValue` and `FromAnyValue` classes
+  become `ToDataValue` and `FromDataValue`, their methods `toAny` and `fromAny`
+  become `toDataValue` and `fromDataValue`, `anyValueType` becomes
+  `dataValueType`, and `lookupFieldEither` names the type `DataValue` in its
+  errors. The structural hash tags (`int`, `text`, ...) do not depend on the
+  constructor names, so hashes are unchanged and every golden vector still
+  holds. Payloads on the wire do change: the ledger API and the JSON API name
+  a variant by its constructor, so an off-ledger producer or consumer that
+  builds or reads `DataValue` JSON by hand changes each tag from `AV*` to
+  `DV*` (`{"tag": "AVText", ...}` becomes `{"tag": "DVText", ...}`).
 - `canton-data-standard-codecs` — **breaking:** `dataPointHashCodecId` is
   removed, replaced by `v2DataPointHashCodecId` (`"v2-datapoint-hash"`, the
   value it held) and `v3DataPointHashCodecId` (`"v3-datapoint-hash"`). Code
@@ -127,7 +144,7 @@ previous version, and so its identity.
   with the 0.3.0 DARs, attached to the
   [v0.3.0 release](https://github.com/kaikodata/canton-data-standard/releases/tag/v0.3.0),
   for as long as such contracts are live.
-- `canton-data-standard-codecs` defines the `ToAnyValue` and `FromAnyValue`
+- `canton-data-standard-codecs` defines the `ToDataValue` and `FromDataValue`
   classes, and each codecs version has its own package id, so each version
   defines its own classes: an instance written against codecs 0.4.0 is not an
   instance of another version's class. Every package in one build takes the

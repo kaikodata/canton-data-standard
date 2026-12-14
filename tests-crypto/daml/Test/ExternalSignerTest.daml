@@ -29,7 +29,7 @@ import DataStandard.Codecs.Envelope
 import DataStandard.Codecs.Quote (Quote(..), signedQuote, verifiedQuote)
 import DataStandard.Codecs.StructuralHash (epoch)
 import DataStandard.Codecs.Verify (verifyDataPointWith)
-import DataStandard.TypesV1 (AnyValue(..), SignedDataPoint(..))
+import DataStandard.TypesV1 (DataValue(..), SignedDataPoint(..))
 
 fromMillis : Int -> Time
 fromMillis ms = addRelTime epoch (milliseconds ms)
@@ -47,7 +47,7 @@ pythonPayload = SignedDataPoint with
   publishedAt = t0
   expiresAt = t1
   schemaVersion = "1.0.0"
-  values = TM.fromList [("feedId", AVText "EUR/USD"), ("rate", AVDecimal 1.0875)]
+  values = TM.fromList [("feedId", DVText "EUR/USD"), ("rate", DVDecimal 1.0875)]
 
 -- | `gvEnvelope`: the root hash the Python implementation computed independently,
 -- and the `v2-datapoint-hash` signing hash.
@@ -89,7 +89,7 @@ testPythonSignatureVerifies = do
   v <- expectRight (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId t0 pythonPayload pythonSig)
   v.distributor === distributor
   v.schemaVersion === "1.0.0"
-  TM.lookup "rate" v.values === Some (AVDecimal 1.0875)
+  TM.lookup "rate" v.values === Some (DVDecimal 1.0875)
   v.canonicalHash === pythonPayloadHash
   v.publicKey === pythonPubKey
   v.signature === pythonSig
@@ -101,7 +101,7 @@ testPythonSignatureBoundToPayload = do
   distributor <- allocateParty "PythonDistributor"
   let check payload = expectLeft "invalid signature"
         (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId t0 payload pythonSig)
-  check (pythonPayload with values = TM.insert "rate" (AVDecimal 1.0876) pythonPayload.values)
+  check (pythonPayload with values = TM.insert "rate" (DVDecimal 1.0876) pythonPayload.values)
   check (pythonPayload with schemaVersion = "1.0.1")
   check (pythonPayload with expiresAt = addRelTime t1 (milliseconds 1000))
 
@@ -159,7 +159,7 @@ testPythonV3SignatureVerifies = do
   v <- expectRight
     (verifyDataPointWith distributor pythonV3PubKey v3DataPointHashCodecId t0 pythonPayload pythonV3Sig)
   v.distributor === distributor
-  TM.lookup "rate" v.values === Some (AVDecimal 1.0875)
+  TM.lookup "rate" v.values === Some (DVDecimal 1.0875)
   v.canonicalHash === pythonPayloadHash
   v.publicKey === pythonV3PubKey
   v.signature === pythonV3Sig
@@ -181,7 +181,7 @@ testPythonV3SignatureBoundToPayload = do
   distributor <- allocateParty "PythonDistributor"
   let check payload = expectLeft "invalid signature"
         (verifyDataPointWith distributor pythonV3PubKey v3DataPointHashCodecId t0 payload pythonV3Sig)
-  check (pythonPayload with values = TM.insert "rate" (AVDecimal 1.0876) pythonPayload.values)
+  check (pythonPayload with values = TM.insert "rate" (DVDecimal 1.0876) pythonPayload.values)
   check (pythonPayload with schemaVersion = "1.0.1")
   check (pythonPayload with expiresAt = addRelTime t1 (milliseconds 1000))
 

@@ -20,7 +20,7 @@ signature over a structural hash of the payload is checked on-ledger:
   Injectivity is the security property the scheme has to hold: a
   non-injective hash would let two distinct payloads collide on the same
   digest, and so let a signature be reused for a payload the distributor never
-  signed. The type tags on `AnyValue` nodes and the count prefixes in the
+  signed. The type tags on `DataValue` nodes and the count prefixes in the
   combinators exist for exactly this reason, and the golden vectors in
   `tests-codecs` are the normative record of the scheme,
 - the verify functions in `DataStandard.Codecs.Verify`, including the replay

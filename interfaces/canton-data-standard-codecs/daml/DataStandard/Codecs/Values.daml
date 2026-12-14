@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- | Building and reading a `Values` payload from native Daml values: the
--- `ToAnyValue` and `FromAnyValue` classes that tag and untag a value, and the
+-- `ToDataValue` and `FromDataValue` classes that tag and untag a value, and the
 -- `insertField`/`lookupField` accessors built on them.
 --
 -- They live in this utility package rather than beside the types in
@@ -12,12 +12,12 @@
 -- here can be fixed.
 --
 -- Each version of this package has its own package id, and so defines its own
--- `ToAnyValue` and `FromAnyValue` classes: an instance written against one
+-- `ToDataValue` and `FromDataValue` classes: an instance written against one
 -- version is not an instance of another's class. Every package in one build
 -- takes the same codecs version.
 module DataStandard.Codecs.Values
-  ( ToAnyValue(..)
-  , FromAnyValue(..)
+  ( ToDataValue(..)
+  , FromDataValue(..)
   , insertField
   , insertOmittableField
   , lookupField
@@ -30,96 +30,96 @@ import DA.TextMap (TextMap)
 import qualified DA.TextMap as TM
 import DA.Time (RelTime)
 
-import DataStandard.TypesV1 (AnyValue(..), InstrumentId, Metadata(..), Values)
+import DataStandard.TypesV1 (DataValue(..), InstrumentId, Metadata(..), Values)
 
--- | Conversion of a native Daml value into its `AnyValue` tag, so `insertField`
--- takes a native value without the caller naming a constructor.
-class ToAnyValue a where
-  toAny : a -> AnyValue
+-- | Conversion of a native Daml value into its `DataValue` tag, so
+-- `insertField` takes a native value without the caller naming a constructor.
+class ToDataValue a where
+  toDataValue : a -> DataValue
 
--- | Recovery of a native Daml value from its `AnyValue` tag. `None` when the
+-- | Recovery of a native Daml value from its `DataValue` tag. `None` when the
 -- tag holds a different type, so asking for the wrong type never silently
 -- coerces.
-class FromAnyValue a where
-  fromAny : AnyValue -> Optional a
+class FromDataValue a where
+  fromDataValue : DataValue -> Optional a
 
-instance ToAnyValue Int where toAny = AVInt
-instance FromAnyValue Int where
-  fromAny (AVInt i) = Some i
-  fromAny _         = None
+instance ToDataValue Int where toDataValue = DVInt
+instance FromDataValue Int where
+  fromDataValue (DVInt i) = Some i
+  fromDataValue _         = None
 
-instance ToAnyValue Decimal where toAny = AVDecimal
-instance FromAnyValue Decimal where
-  fromAny (AVDecimal d) = Some d
-  fromAny _             = None
+instance ToDataValue Decimal where toDataValue = DVDecimal
+instance FromDataValue Decimal where
+  fromDataValue (DVDecimal d) = Some d
+  fromDataValue _             = None
 
-instance ToAnyValue Text where toAny = AVText
-instance FromAnyValue Text where
-  fromAny (AVText t) = Some t
-  fromAny _          = None
+instance ToDataValue Text where toDataValue = DVText
+instance FromDataValue Text where
+  fromDataValue (DVText t) = Some t
+  fromDataValue _          = None
 
-instance ToAnyValue Time where toAny = AVTime
-instance FromAnyValue Time where
-  fromAny (AVTime t) = Some t
-  fromAny _          = None
+instance ToDataValue Time where toDataValue = DVTime
+instance FromDataValue Time where
+  fromDataValue (DVTime t) = Some t
+  fromDataValue _          = None
 
-instance ToAnyValue Date where toAny = AVDate
-instance FromAnyValue Date where
-  fromAny (AVDate d) = Some d
-  fromAny _          = None
+instance ToDataValue Date where toDataValue = DVDate
+instance FromDataValue Date where
+  fromDataValue (DVDate d) = Some d
+  fromDataValue _          = None
 
-instance ToAnyValue RelTime where toAny = AVRelTime
-instance FromAnyValue RelTime where
-  fromAny (AVRelTime r) = Some r
-  fromAny _             = None
+instance ToDataValue RelTime where toDataValue = DVRelTime
+instance FromDataValue RelTime where
+  fromDataValue (DVRelTime r) = Some r
+  fromDataValue _             = None
 
-instance ToAnyValue Bool where toAny = AVBool
-instance FromAnyValue Bool where
-  fromAny (AVBool b) = Some b
-  fromAny _          = None
+instance ToDataValue Bool where toDataValue = DVBool
+instance FromDataValue Bool where
+  fromDataValue (DVBool b) = Some b
+  fromDataValue _          = None
 
-instance ToAnyValue Party where toAny = AVParty
-instance FromAnyValue Party where
-  fromAny (AVParty p) = Some p
-  fromAny _           = None
+instance ToDataValue Party where toDataValue = DVParty
+instance FromDataValue Party where
+  fromDataValue (DVParty p) = Some p
+  fromDataValue _           = None
 
-instance ToAnyValue InstrumentId where toAny = AVInstrumentId
-instance FromAnyValue InstrumentId where
-  fromAny (AVInstrumentId i) = Some i
-  fromAny _                  = None
+instance ToDataValue InstrumentId where toDataValue = DVInstrumentId
+instance FromDataValue InstrumentId where
+  fromDataValue (DVInstrumentId i) = Some i
+  fromDataValue _                  = None
 
-instance ToAnyValue AnyValue where toAny = identity
-instance FromAnyValue AnyValue where fromAny = Some
+instance ToDataValue DataValue where toDataValue = identity
+instance FromDataValue DataValue where fromDataValue = Some
 
-instance ToAnyValue a => ToAnyValue [a] where
-  toAny xs = AVList (map toAny xs)
-instance FromAnyValue a => FromAnyValue [a] where
-  fromAny (AVList xs) = sequenceOptional (map fromAny xs)
-  fromAny _           = None
+instance ToDataValue a => ToDataValue [a] where
+  toDataValue xs = DVList (map toDataValue xs)
+instance FromDataValue a => FromDataValue [a] where
+  fromDataValue (DVList xs) = sequenceOptional (map fromDataValue xs)
+  fromDataValue _           = None
 
-instance ToAnyValue a => ToAnyValue (TextMap a) where
-  toAny m =
+instance ToDataValue a => ToDataValue (TextMap a) where
+  toDataValue m =
     let kvs  = TM.toList m
-        kvs' = map (\(k, v) -> (k, toAny v)) kvs
-    in AVMap (TM.fromList kvs')
-instance FromAnyValue a => FromAnyValue (TextMap a) where
-  fromAny (AVMap m) = traverseTextMap fromAny m
-  fromAny _         = None
+        kvs' = map (\(k, v) -> (k, toDataValue v)) kvs
+    in DVMap (TM.fromList kvs')
+instance FromDataValue a => FromDataValue (TextMap a) where
+  fromDataValue (DVMap m) = traverseTextMap fromDataValue m
+  fromDataValue _         = None
 
--- | An optional value: `None` is `AVNull`, and `Some v` is `v` as it would be
--- tagged on its own, so `Optional Int` holds `AVInt` or `AVNull`. A value of
+-- | An optional value: `None` is `DVNull`, and `Some v` is `v` as it would be
+-- tagged on its own, so `Optional Int` holds `DVInt` or `DVNull`. A value of
 -- another type is still a failed read, never `None`.
 --
--- There is one level of `Optional`: `AVNull` reads as the outer `None` of any
--- nesting, so `Some None : Optional (Optional a)` is written as `AVNull` and
+-- There is one level of `Optional`: `DVNull` reads as the outer `None` of any
+-- nesting, so `Some None : Optional (Optional a)` is written as `DVNull` and
 -- reads back as `None`. A schema declares an optional field at `Optional a`
 -- for an `a` that is not itself an `Optional`.
-instance ToAnyValue a => ToAnyValue (Optional a) where
-  toAny None     = AVNull
-  toAny (Some v) = toAny v
-instance FromAnyValue a => FromAnyValue (Optional a) where
-  fromAny AVNull = Some None
-  fromAny av     = fmap Some (fromAny av)
+instance ToDataValue a => ToDataValue (Optional a) where
+  toDataValue None     = DVNull
+  toDataValue (Some v) = toDataValue v
+instance FromDataValue a => FromDataValue (Optional a) where
+  fromDataValue DVNull = Some None
+  fromDataValue dv     = fmap Some (fromDataValue dv)
 
 -- | Metadata carrying no annotations.
 emptyMetadata : Metadata
@@ -145,21 +145,21 @@ traverseTextMap f m =
     mapPair k b = (k, b)
 
 -- | Insert a field into a payload, tagging the native value through its
--- `ToAnyValue` instance.
-insertField : ToAnyValue v => Text -> v -> Values -> Values
-insertField key v = TM.insert key (toAny v)
+-- `ToDataValue` instance.
+insertField : ToDataValue v => Text -> v -> Values -> Values
+insertField key v = TM.insert key (toDataValue v)
 
 -- | Insert an optional field in the form that leaves the key out when there is
 -- no value: `Some v` is inserted as `insertField` would insert `v`, and `None`
 -- removes the key. `insertField` on an `Optional` writes the other form, `None`
--- as `AVNull`. The two hash differently, so a schema fixes one per optional
+-- as `DVNull`. The two hash differently, so a schema fixes one per optional
 -- field and a producer writes it with the matching function.
-insertOmittableField : ToAnyValue v => Text -> Optional v -> Values -> Values
+insertOmittableField : ToDataValue v => Text -> Optional v -> Values -> Values
 insertOmittableField key ov row = case ov of
   None -> TM.delete key row
   Some v -> insertField key v row
 
 -- | Read a field from a payload at its expected type. `None` when the field is
 -- absent or holds a different type.
-lookupField : FromAnyValue v => Text -> Values -> Optional v
-lookupField key row = fromAny =<< TM.lookup key row
+lookupField : FromDataValue v => Text -> Values -> Optional v
+lookupField key row = fromDataValue =<< TM.lookup key row

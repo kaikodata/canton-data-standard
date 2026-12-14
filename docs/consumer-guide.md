@@ -28,7 +28,7 @@ DARs, attached to its
 because each version of `PublishedDataPoint` is its own interface.
 
 Every package in your build takes the same `canton-data-standard-codecs`
-version: each codecs version defines its own `ToAnyValue` and `FromAnyValue`
+version: each codecs version defines its own `ToDataValue` and `FromDataValue`
 classes, so an instance written against one version is not an instance of
 another.
 
@@ -115,18 +115,18 @@ signed the contract and cannot be forged. Everything else is your decision.
   rather than leaving it to prose.
 - **Schema.** Handle `None` from `lookupField`, and gate on `schemaVersion` if
   you support several distributor schemas. `None` covers a field that was not
-  sent, one sent at another type, and one sent as `AVNull`; when you need to
+  sent, one sent at another type, and one sent as `DVNull`; when you need to
   tell them apart, use `lookupFieldEither` from `DataStandard.Codecs.Lookup`,
   which returns `Missing`, `WrongType` with the expected and actual types, or
   `NoValue`.
 - **Optional fields.** Read a field the schema declares optional at an
   `Optional` type: `lookupField "bid" v.values : Optional (Optional Decimal)` is
-  `Some (Some p)` for a value, `Some None` for `AVNull`, and `None` for an
-  absent key. Absent and `AVNull` are different payloads with different hashes,
+  `Some (Some p)` for a value, `Some None` for `DVNull`, and `None` for an
+  absent key. Absent and `DVNull` are different payloads with different hashes,
   and the schema says which form each optional field uses. To check the form
-  rather than accept both, read an `AVNull`-form field with `lookupFieldEither`
+  rather than accept both, read a `DVNull`-form field with `lookupFieldEither`
   at `Optional a` (an absent key is `Missing`) and an absent-form field with
-  `lookupOmittableFieldEither` at `a` (an `AVNull` is `NoValue`). On the pull
+  `lookupOmittableFieldEither` at `a` (a `DVNull` is `NoValue`). On the pull
   path, rebuild the payload in exactly the schema's form, with `insertField` or
   `insertOmittableField`, or the signature will not verify.
 

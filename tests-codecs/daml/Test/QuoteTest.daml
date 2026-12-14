@@ -21,7 +21,7 @@ import DataStandard.Codecs.Quote
   ( Quote(..), quoteSchemaVersion, quoteToValues, signedQuote, valuesToQuote
   , verifiedQuote )
 import DataStandard.Codecs.StructuralHash (epoch)
-import DataStandard.TypesV1 (AnyValue(..), Values, VerifiedDataPoint(..))
+import DataStandard.TypesV1 (DataValue(..), Values, VerifiedDataPoint(..))
 
 sampleQuote : Quote
 sampleQuote = Quote with
@@ -34,9 +34,9 @@ testQuoteToValuesShape : Script ()
 testQuoteToValuesShape = do
   let values = quoteToValues sampleQuote
   map fst (TM.toList values) === ["feedId", "price", "priceTime"]
-  TM.lookup "feedId" values === Some (AVText "BTC/USD")
-  TM.lookup "price" values === Some (AVDecimal 65000.0)
-  TM.lookup "priceTime" values === Some (AVTime sampleQuote.priceTime)
+  TM.lookup "feedId" values === Some (DVText "BTC/USD")
+  TM.lookup "price" values === Some (DVDecimal 65000.0)
+  TM.lookup "priceTime" values === Some (DVTime sampleQuote.priceTime)
 
 -- | The round trip recovers the quote exactly, for a whole-number price and a
 -- fractional one.
@@ -64,18 +64,18 @@ testMissingFieldRejected = do
 -- as an integer is the case that would otherwise decode to a surprising quote.
 testWrongTypeRejected : Script ()
 testWrongTypeRejected = do
-  valuesToQuote (withField "feedId" (AVInt 7)) === Left "wrong type for field: feedId"
-  valuesToQuote (withField "price" (AVText "65000.0")) === Left "wrong type for field: price"
-  valuesToQuote (withField "priceTime" (AVInt 1768480245000)) === Left "wrong type for field: priceTime"
+  valuesToQuote (withField "feedId" (DVInt 7)) === Left "wrong type for field: feedId"
+  valuesToQuote (withField "price" (DVText "65000.0")) === Left "wrong type for field: price"
+  valuesToQuote (withField "priceTime" (DVInt 1768480245000)) === Left "wrong type for field: priceTime"
   where
-    withField : Text -> AnyValue -> Values
+    withField : Text -> DataValue -> Values
     withField key v = TM.insert key v (quoteToValues sampleQuote)
 
 -- | An unrecognised field is rejected rather than ignored, so a payload carrying
 -- extra data cannot pass as the quote it happens to contain.
 testUnknownFieldRejected : Script ()
 testUnknownFieldRejected = do
-  let extended = TM.insert "bid" (AVDecimal 64999.0) (quoteToValues sampleQuote)
+  let extended = TM.insert "bid" (DVDecimal 64999.0) (quoteToValues sampleQuote)
   valuesToQuote extended === Left "unexpected field: bid"
 
 -- | An empty payload fails on the first required field, so the check order is

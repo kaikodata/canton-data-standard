@@ -5,7 +5,7 @@
 -- a field the payload does not carry and for one it carries at another type,
 -- and those need different fixes: the first is a distributor not sending the
 -- field, the second a schema disagreement. `lookupFieldEither` tells them apart,
--- and tells both from a field sent as `AVNull` to a reader that does not accept
+-- and tells both from a field sent as `DVNull` to a reader that does not accept
 -- a null. `lookupOmittableFieldEither` reads an optional field whose schema
 -- leaves the key out when there is no value. Both are otherwise the same read:
 -- strict, with no coercion between types.
@@ -14,7 +14,7 @@ module DataStandard.Codecs.Lookup
   , ExpectedType(..)
   , lookupFieldEither
   , lookupOmittableFieldEither
-  , anyValueType
+  , dataValueType
   ) where
 
 import DA.Text (isInfixOf, isPrefixOf)
@@ -22,8 +22,8 @@ import DA.TextMap (TextMap)
 import qualified DA.TextMap as TM
 import DA.Time (RelTime)
 
-import DataStandard.Codecs.Values (FromAnyValue(..))
-import DataStandard.TypesV1 (AnyValue(..), InstrumentId, Values)
+import DataStandard.Codecs.Values (FromDataValue(..))
+import DataStandard.TypesV1 (DataValue(..), InstrumentId, Values)
 
 -- | Why `lookupFieldEither` found no value.
 data LookupError
@@ -33,12 +33,12 @@ data LookupError
       expected : Text
         -- ^ The type asked for, as `ExpectedType` names it.
       actual : Text
-        -- ^ The type the field holds, as `anyValueType` names it.
+        -- ^ The type the field holds, as `dataValueType` names it.
   | NoValue
-    -- ^ The field is `AVNull` and the read does not accept a null: the type
+    -- ^ The field is `DVNull` and the read does not accept a null: the type
     -- asked for is not an `Optional`, or the schema leaves the key out when
     -- there is no value (`lookupOmittableFieldEither`). Read a field whose
-    -- schema uses `AVNull` as `Optional a` to accept it.
+    -- schema uses `DVNull` as `Optional a` to accept it.
   deriving (Eq, Show)
 
 -- | The name of a type `lookupFieldEither` can be asked for, written as the
@@ -57,7 +57,7 @@ instance ExpectedType Party where expectedType _ = "Party"
 instance ExpectedType InstrumentId where expectedType _ = "InstrumentId"
 instance ExpectedType Date where expectedType _ = "Date"
 instance ExpectedType RelTime where expectedType _ = "RelTime"
-instance ExpectedType AnyValue where expectedType _ = "AnyValue"
+instance ExpectedType DataValue where expectedType _ = "DataValue"
 
 instance ExpectedType a => ExpectedType [a] where
   expectedType _ = "[" <> expectedType (None : Optional a) <> "]"
@@ -69,16 +69,16 @@ instance ExpectedType a => ExpectedType (Optional a) where
   expectedType _ = "Optional " <> parenthesise (expectedType (None : Optional a))
 
 -- | The type a value holds, named as `ExpectedType` names types: the narrowest
--- type `lookupFieldEither` reads it at. `AVNull` on its own is `Null`, since no
+-- type `lookupFieldEither` reads it at. `DVNull` on its own is `Null`, since no
 -- single type holds it. A list or map is named after the one type that reads
 -- all its elements: elements of one type give that type, nulls beside them give
 -- its `Optional`, and this holds at every depth, so a list of lists with gaps
 -- is `[[Optional Int]]`. An empty collection constrains nothing, and elements
--- no one type reads are `AnyValue`, which is all that can be said of them.
-anyValueType : AnyValue -> Text
-anyValueType = render . shapeOf
+-- no one type reads are `DataValue`, which is all that can be said of them.
+dataValueType : DataValue -> Text
+dataValueType = render . shapeOf
 
--- The type `anyValueType` names, before it is rendered. `Unknown` is the
+-- The type `dataValueType` names, before it is rendered. `Unknown` is the
 -- element of an empty collection and unifies with anything; `Mixed` is
 -- elements no one type reads.
 data Shape
@@ -91,20 +91,20 @@ data Shape
   | Mixed
   deriving Eq
 
-shapeOf : AnyValue -> Shape
+shapeOf : DataValue -> Shape
 shapeOf v = case v of
-  AVInt _ -> Scalar "Int"
-  AVDecimal _ -> Scalar "Decimal"
-  AVText _ -> Scalar "Text"
-  AVTime _ -> Scalar "Time"
-  AVBool _ -> Scalar "Bool"
-  AVParty _ -> Scalar "Party"
-  AVInstrumentId _ -> Scalar "InstrumentId"
-  AVDate _ -> Scalar "Date"
-  AVRelTime _ -> Scalar "RelTime"
-  AVNull -> NullShape
-  AVList xs -> ListOf (elements xs)
-  AVMap m -> MapOf (elements (map snd (TM.toList m)))
+  DVInt _ -> Scalar "Int"
+  DVDecimal _ -> Scalar "Decimal"
+  DVText _ -> Scalar "Text"
+  DVTime _ -> Scalar "Time"
+  DVBool _ -> Scalar "Bool"
+  DVParty _ -> Scalar "Party"
+  DVInstrumentId _ -> Scalar "InstrumentId"
+  DVDate _ -> Scalar "Date"
+  DVRelTime _ -> Scalar "RelTime"
+  DVNull -> NullShape
+  DVList xs -> ListOf (elements xs)
+  DVMap m -> MapOf (elements (map snd (TM.toList m)))
   where
     elements xs = foldl unify Unknown (map shapeOf xs)
 
@@ -125,8 +125,8 @@ unify a b = case (a, b) of
   _ | a == b -> a
     | otherwise -> Mixed
 
--- A shape that also reads `AVNull`. There is one level of `Optional`, since
--- `AVNull` reads as the outer `None` of any nesting.
+-- A shape that also reads `DVNull`. There is one level of `Optional`, since
+-- `DVNull` reads as the outer `None` of any nesting.
 orNull : Shape -> Shape
 orNull s = case s of
   NullShape -> NullShape
@@ -141,8 +141,8 @@ render s = case s of
   ListOf e -> "[" <> render e <> "]"
   MapOf e -> "TextMap " <> parenthesise (render e)
   OptionalOf e -> "Optional " <> parenthesise (render e)
-  Unknown -> "AnyValue"
-  Mixed -> "AnyValue"
+  Unknown -> "DataValue"
+  Mixed -> "DataValue"
 
 -- Wraps an applied type such as `TextMap Int` as an argument. A list type is
 -- already delimited by its brackets, so `[Optional Int]` stays as written.
@@ -155,27 +155,27 @@ parenthesise t
 -- | Read a field from a payload at its expected type, or say why there is none.
 -- Agrees with `lookupField` on every payload: `Right` exactly when it answers
 -- `Some`, with the same value. An absent key is `Missing` even when the type
--- asked for is an `Optional`: only `AVNull` reads as `None`. That checks the
--- form of a field whose schema writes `AVNull` when there is no value; for one
+-- asked for is an `Optional`: only `DVNull` reads as `None`. That checks the
+-- form of a field whose schema writes `DVNull` when there is no value; for one
 -- whose schema leaves the key out, use `lookupOmittableFieldEither`.
-lookupFieldEither : forall v. (FromAnyValue v, ExpectedType v) => Text -> Values -> Either LookupError v
+lookupFieldEither : forall v. (FromDataValue v, ExpectedType v) => Text -> Values -> Either LookupError v
 lookupFieldEither key row = case TM.lookup key row of
   None -> Left Missing
-  Some av -> case fromAny av of
+  Some dv -> case fromDataValue dv of
     Some v -> Right v
     None
-      | av == AVNull -> Left NoValue
+      | dv == DVNull -> Left NoValue
       | otherwise -> Left WrongType with
           expected = expectedType (None : Optional v)
-          actual = anyValueType av
+          actual = dataValueType dv
 
 -- | Read an optional field whose schema leaves the key out when there is no
 -- value, the form `insertOmittableField` writes: `Right None` for an absent
--- key and `Right (Some v)` for a value at `v`. A field sent as `AVNull` is
+-- key and `Right (Some v)` for a value at `v`. A field sent as `DVNull` is
 -- `NoValue`, since that is the other form, and it hashes differently from the
 -- payload the schema describes. Ask for the value's own type, not an
 -- `Optional` of it.
-lookupOmittableFieldEither : forall v. (FromAnyValue v, ExpectedType v) => Text -> Values -> Either LookupError (Optional v)
+lookupOmittableFieldEither : forall v. (FromDataValue v, ExpectedType v) => Text -> Values -> Either LookupError (Optional v)
 lookupOmittableFieldEither key row = case lookupFieldEither key row of
   Left Missing -> Right None
   r -> Some <$> r

@@ -32,23 +32,23 @@ import DA.Time (RelTime)
 -- Closing the set gives every value a single canonical hash, which is what the
 -- pull path relies on when it reconstructs a payload on-ledger to check a
 -- signature.
-data AnyValue
-  = AVInt Int
-  | AVDecimal Decimal
-  | AVText Text
-  | AVTime Time
-  | AVBool Bool
-  | AVList [AnyValue]
-  | AVMap (TextMap AnyValue)
-  | AVParty Party
-  | AVInstrumentId InstrumentId
-  | AVDate Date
-  | AVNull
+data DataValue
+  = DVInt Int
+  | DVDecimal Decimal
+  | DVText Text
+  | DVTime Time
+  | DVBool Bool
+  | DVList [DataValue]
+  | DVMap (TextMap DataValue)
+  | DVParty Party
+  | DVInstrumentId InstrumentId
+  | DVDate Date
+  | DVNull
     -- ^ A field the payload carries with no value: the source was asked for it
     -- and has none. An absent key says the payload does not carry the field at
     -- all. The two hash differently, so a schema fixes which one an optional
     -- field uses.
-  | AVRelTime RelTime
+  | DVRelTime RelTime
     -- ^ A duration, such as a funding interval or a tenor, rather than an
     -- instant: an offset from no particular time.
   deriving (Eq, Show)
@@ -71,7 +71,7 @@ data InstrumentId = InstrumentId with
 -- | A data point's payload: a map from field name to tagged value. Which fields
 -- a feed carries, and at which types, is what the `schemaVersion` on the view
 -- exposing the payload identifies.
-type Values = TextMap AnyValue
+type Values = TextMap DataValue
 
 -- | The record a consumer reconstructs and hands to `verifyDataPoint`: exactly
 -- the fields the distributor signed off-ledger. The signature travels beside
