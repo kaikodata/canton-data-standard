@@ -1,32 +1,32 @@
 -- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
--- | Tests for `verifyDataPoint`/`verifyDataPointWith` against real secp256k1 keys.
+-- | Tests for `verifyDataPoint` against real secp256k1 keys.
 -- Each script generates a keypair with `secp256k1generatekeypair`, signs a
 -- payload's signing hash under the key's codec with `secp256k1sign`, and checks
 -- the result through the library.
 --
--- This is the whole of the standard's verification surface: there is one envelope,
--- signed under two codec ids during the transition, and one pair of entry points, and a quote goes through them like any other
--- payload (`Test.VerifyQuoteTest`). The signature commits to `schemaVersion`, so
+-- This is the whole of the library's verification surface: there is one
+-- envelope, signed under two codec ids during the transition, and one entry
+-- point, and a quote goes through it like any other payload
+-- (`Test.VerifyQuoteTest`). The signature commits to `schemaVersion`, so
 -- authentic values cannot be re-presented under a different schema, and the
 -- payload is a recursive value tree, so the tests tamper inside a nested map as
 -- well as at the top level.
 module Test.VerifyDataPointTest where
 
 import DA.Assert ((===), (=/=))
-import DA.Foldable (forA_)
 import DA.Optional (fromSome)
 import qualified DA.TextMap as TM
 import DA.Time (addRelTime, milliseconds)
 import Daml.Script
 
 import DataStandard.Codecs.Envelope
-  ( hashSignedDataPoint, signingHash, signingHashOfRoot, v2DataPointHashCodecId, v3DataPointHashCodecId )
+  ( SignedDataPoint(..), hashSignedDataPoint, signingHash, signingHashOfRoot
+  , v2DataPointHashCodecId, v3DataPointHashCodecId )
 import DataStandard.Codecs.StructuralHash (epoch)
-import DataStandard.Codecs.Verify (verifyDataPoint, verifyDataPointWith)
-import DataStandard.DistributorKeyV1 (DistributorKeyView(..))
-import DataStandard.TypesV1 (DataValue(..), SignedDataPoint(..))
+import DataStandard.Codecs.Verify (verifyDataPoint)
+import DataStandard.TypesV1 (DataValue(..))
 
 fromMillis : Int -> Time
 fromMillis ms = addRelTime epoch (milliseconds ms)
@@ -83,14 +83,6 @@ signBareRoot : Text -> SignedDataPoint -> Script Text
 signBareRoot privateKey payload =
   secp256k1sign privateKey (hashSignedDataPoint payload).value
 
-dataPointKeyView : Party -> Text -> DistributorKeyView
-dataPointKeyView distributor publicKey = DistributorKeyView with
-  distributor
-  publicKey
-  signMethod = "secp256k1"
-  hashMethod = "SHA-256"
-  payloadCodec = v3DataPointHashCodecId
-
 expectLeft : Text -> Either Text a -> Script ()
 expectLeft expected result = case result of
   Left err -> err === expected
@@ -105,9 +97,10 @@ testVerifyDataPointHappyPath : Script ()
 testVerifyDataPointHappyPath = do
   f <- setupDataPoint
   v <- expectRight
-    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 goldenPayload f.signature)
+    (verifyDataPoint f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 goldenPayload f.signature)
   v.distributor === f.distributor
   v.publishedAt === t0
+  v.expiresAt === t1
   v.schemaVersion === "1.0.0"
   TM.lookup "feedId" v.values === Some (DVText "EUR/USD")
   TM.lookup "rate" v.values === Some (DVDecimal 1.0875)
@@ -115,22 +108,14 @@ testVerifyDataPointHappyPath = do
   v.signature === f.signature
   v.publicKey === f.keyPair.publicKey
 
-testVerifyDataPointThroughKeyView : Script ()
-testVerifyDataPointThroughKeyView = do
-  f <- setupDataPoint
-  let key = dataPointKeyView f.distributor f.keyPair.publicKey
-  v <- expectRight (verifyDataPoint key t0 goldenPayload f.signature)
-  v.distributor === f.distributor
-  v.canonicalHash === goldenPayloadHash
-
 testExpiryBoundaryIsInclusive : Script ()
 testExpiryBoundaryIsInclusive = do
   f <- setupDataPoint
   v <- expectRight
-    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t1 goldenPayload f.signature)
+    (verifyDataPoint f.distributor f.keyPair.publicKey v3DataPointHashCodecId t1 goldenPayload f.signature)
   v.canonicalHash === goldenPayloadHash
   expectLeft "payload expired"
-    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId (addRelTime t1 (milliseconds 1))
+    (verifyDataPoint f.distributor f.keyPair.publicKey v3DataPointHashCodecId (addRelTime t1 (milliseconds 1))
       goldenPayload f.signature)
 
 testPublishedAfterExpiryRejected : Script ()
@@ -140,15 +125,15 @@ testPublishedAfterExpiryRejected = do
   let payload = goldenPayload with publishedAt = t1, expiresAt = t0
   signature <- signDataPoint keyPair.privateKey payload
   expectLeft "published after expiry"
-    (verifyDataPointWith distributor keyPair.publicKey v3DataPointHashCodecId t0 payload signature)
+    (verifyDataPoint distributor keyPair.publicKey v3DataPointHashCodecId t0 payload signature)
 
 testExpiredPayloadRejected : Script ()
 testExpiredPayloadRejected = do
   f <- setupDataPoint
   _ <- expectRight
-    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 goldenPayload f.signature)
+    (verifyDataPoint f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 goldenPayload f.signature)
   expectLeft "payload expired"
-    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId (addRelTime t1 (milliseconds 1))
+    (verifyDataPoint f.distributor f.keyPair.publicKey v3DataPointHashCodecId (addRelTime t1 (milliseconds 1))
       goldenPayload f.signature)
 
 -- Every leaf of the value tree is inside the hash: editing a value, renaming a
@@ -157,7 +142,7 @@ testTamperedValuesRejected : Script ()
 testTamperedValuesRejected = do
   f <- setupDataPoint
   let check payload = expectLeft "invalid signature"
-        (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 payload f.signature)
+        (verifyDataPoint f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 payload f.signature)
   check (goldenPayload with values = TM.insert "rate" (DVDecimal 1.0876) goldenPayload.values)
   check (goldenPayload with values = TM.insert "extra" (DVBool True) goldenPayload.values)
   check (goldenPayload with values = TM.delete "rate" goldenPayload.values)
@@ -171,7 +156,7 @@ testTamperedSchemaRejected : Script ()
 testTamperedSchemaRejected = do
   f <- setupDataPoint
   expectLeft "invalid signature"
-    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0
+    (verifyDataPoint f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0
       (goldenPayload with schemaVersion = "2.0.0") f.signature)
 
 testWrongKeyRejected : Script ()
@@ -179,68 +164,23 @@ testWrongKeyRejected = do
   f <- setupDataPoint
   other <- secp256k1generatekeypair
   expectLeft "invalid signature"
-    (verifyDataPointWith f.distributor other.publicKey v3DataPointHashCodecId t0 goldenPayload f.signature)
+    (verifyDataPoint f.distributor other.publicKey v3DataPointHashCodecId t0 goldenPayload f.signature)
   otherSig <- signDataPoint other.privateKey goldenPayload
   expectLeft "invalid signature"
-    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 goldenPayload otherSig)
+    (verifyDataPoint f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0 goldenPayload otherSig)
 
--- A key published for a product's own envelope does not verify the standard's,
--- and the codec is checked first: a payload that would also fail its window still
--- reports the codec, so the caller learns the key is the wrong one.
+-- A codec this library does not implement is refused, and the codec is checked
+-- first: a payload that would also fail its window still reports the codec, so
+-- the caller learns the codec is the wrong one.
 testUnsupportedCodecRejected : Script ()
 testUnsupportedCodecRejected = do
   f <- setupDataPoint
-  let productKey = (dataPointKeyView f.distributor f.keyPair.publicKey) with
-        payloadCodec = "some-product-codec"
-  expectLeft "unsupported payload codec" (verifyDataPoint productKey t0 goldenPayload f.signature)
   expectLeft "unsupported payload codec"
-    (verifyDataPoint productKey (addRelTime t1 (milliseconds 1)) goldenPayload f.signature)
-  expectLeft "unsupported payload codec"
-    (verifyDataPointWith f.distributor f.keyPair.publicKey "some-product-codec" t0
+    (verifyDataPoint f.distributor f.keyPair.publicKey "some-product-codec" t0
       goldenPayload f.signature)
-
--- A key's declared scheme is checked under both codec ids, against a signature
--- that is otherwise valid for that codec, so the scheme is the only reason for
--- the failure. The names are matched exactly.
-schemeCheckedUnderBothCodecs : Text -> (Text -> DistributorKeyView -> DistributorKeyView) -> [Text] -> Script ()
-schemeCheckedUnderBothCodecs expected withValue values = do
-  f <- setupDataPoint
-  forA_ [v3DataPointHashCodecId, v2DataPointHashCodecId] \codecId -> do
-    sig <- signDataPointUnder codecId f.keyPair.privateKey goldenPayload
-    let key = (dataPointKeyView f.distributor f.keyPair.publicKey) with payloadCodec = codecId
-    _ <- expectRight (verifyDataPoint key t0 goldenPayload sig)
-    forA_ values \value -> do
-      let declared = withValue value key
-      expectLeft expected (verifyDataPoint declared t0 goldenPayload sig)
-      -- Checked before the window, as the codec is: a key that cannot be
-      -- verified reports why even on a payload that has also expired.
-      expectLeft expected
-        (verifyDataPoint declared (addRelTime t1 (milliseconds 1)) goldenPayload sig)
-
-testUnsupportedSignMethodRejected : Script ()
-testUnsupportedSignMethodRejected =
-  schemeCheckedUnderBothCodecs "unsupported sign method"
-    (\value key -> key with signMethod = value)
-    ["ed25519", "secp256r1", "SECP256K1", ""]
-
-testUnsupportedHashMethodRejected : Script ()
-testUnsupportedHashMethodRejected =
-  schemeCheckedUnderBothCodecs "unsupported hash method"
-    (\value key -> key with hashMethod = value)
-    ["keccak256", "SHA-512", "sha-256", "SHA256", ""]
-
--- The key's checks run in a fixed order: the codec first, then the sign
--- method, then the hash method.
-testKeyChecksOrdered : Script ()
-testKeyChecksOrdered = do
-  f <- setupDataPoint
-  let key = dataPointKeyView f.distributor f.keyPair.publicKey
   expectLeft "unsupported payload codec"
-    (verifyDataPoint (key with payloadCodec = "some-product-codec", signMethod = "ed25519")
-      t0 goldenPayload f.signature)
-  expectLeft "unsupported sign method"
-    (verifyDataPoint (key with signMethod = "ed25519", hashMethod = "keccak256")
-      t0 goldenPayload f.signature)
+    (verifyDataPoint f.distributor f.keyPair.publicKey "some-product-codec"
+      (addRelTime t1 (milliseconds 1)) goldenPayload f.signature)
 
 -- Domain separation: under a `v3-datapoint-hash` key, a signature over the bare
 -- root hash is refused. That is the signature a `v2-datapoint-hash` signer, or
@@ -250,40 +190,37 @@ testBareRootSignatureRejectedUnderV3 : Script ()
 testBareRootSignatureRejectedUnderV3 = do
   f <- setupDataPoint
   bareSig <- signBareRoot f.keyPair.privateKey goldenPayload
-  let key = dataPointKeyView f.distributor f.keyPair.publicKey
-  expectLeft "invalid signature" (verifyDataPoint key t0 goldenPayload bareSig)
   expectLeft "invalid signature"
-    (verifyDataPointWith f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0
+    (verifyDataPoint f.distributor f.keyPair.publicKey v3DataPointHashCodecId t0
       goldenPayload bareSig)
 
--- A `v2-datapoint-hash` key still verifies its payloads during the transition:
+-- A payload signed under `v2-datapoint-hash` still verifies during the transition:
 -- the signature is checked over the bare root. The result reports that root as
 -- its `canonicalHash`, as it does under a v3 key.
 testLegacyCodecStillVerifies : Script ()
 testLegacyCodecStillVerifies = do
   f <- setupDataPoint
   bareSig <- signDataPointUnder v2DataPointHashCodecId f.keyPair.privateKey goldenPayload
-  let legacyKey = (dataPointKeyView f.distributor f.keyPair.publicKey) with
-        payloadCodec = v2DataPointHashCodecId
-  v <- expectRight (verifyDataPoint legacyKey t0 goldenPayload bareSig)
+  let legacy = verifyDataPoint f.distributor f.keyPair.publicKey v2DataPointHashCodecId
+  v <- expectRight (legacy t0 goldenPayload bareSig)
   v.distributor === f.distributor
   v.canonicalHash === goldenPayloadHash
   v.signature === bareSig
-  -- The legacy key keeps its full ladder: the window and the payload binding
+  -- The legacy codec keeps its full ladder: the window and the payload binding
   -- still apply.
   expectLeft "payload expired"
-    (verifyDataPoint legacyKey (addRelTime t1 (milliseconds 1)) goldenPayload bareSig)
+    (legacy (addRelTime t1 (milliseconds 1)) goldenPayload bareSig)
   expectLeft "invalid signature"
-    (verifyDataPoint legacyKey t0 (goldenPayload with schemaVersion = "2.0.0") bareSig)
+    (legacy t0 (goldenPayload with schemaVersion = "2.0.0") bareSig)
 
 -- The two codecs do not cross-verify in either direction: a v3 signature is
--- refused under a v2 key, as a bare-root signature is under a v3 key.
+-- refused under the v2 codec, as a bare-root signature is under v3.
 testV3SignatureRejectedUnderLegacy : Script ()
 testV3SignatureRejectedUnderLegacy = do
   f <- setupDataPoint
-  let legacyKey = (dataPointKeyView f.distributor f.keyPair.publicKey) with
-        payloadCodec = v2DataPointHashCodecId
-  expectLeft "invalid signature" (verifyDataPoint legacyKey t0 goldenPayload f.signature)
+  expectLeft "invalid signature"
+    (verifyDataPoint f.distributor f.keyPair.publicKey v2DataPointHashCodecId t0
+      goldenPayload f.signature)
 
 -- The two codecs sign different hashes over the same root, and the v3 one is
 -- exactly the root as the one field of a variant tagged with the codec id.
@@ -320,7 +257,7 @@ testNestedPayloadVerifies = do
               ])
           ]
   signature <- signDataPoint keyPair.privateKey payload
-  v <- expectRight (verifyDataPointWith distributor keyPair.publicKey v3DataPointHashCodecId t0 payload signature)
+  v <- expectRight (verifyDataPoint distributor keyPair.publicKey v3DataPointHashCodecId t0 payload signature)
   v.canonicalHash === (hashSignedDataPoint payload).value
   -- Reordering a nested list changes the payload: list order is part of the hash.
   let reorderedConstituents = DVList
@@ -330,4 +267,4 @@ testNestedPayloadVerifies = do
       reordered = payload with
         values = TM.insert "constituents" reorderedConstituents payload.values
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor keyPair.publicKey v3DataPointHashCodecId t0 reordered signature)
+    (verifyDataPoint distributor keyPair.publicKey v3DataPointHashCodecId t0 reordered signature)

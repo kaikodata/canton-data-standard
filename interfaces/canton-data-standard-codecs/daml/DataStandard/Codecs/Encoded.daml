@@ -1,0 +1,112 @@
+-- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | The wire encoding of a signed payload inside an `EncodedDatapoint`: the
+-- `SignedDataPoint` and its signature, written into the `Values` map the
+-- interface carries to a pull distributor's implementation of
+-- `DatapointProvider_Decode`.
+--
+-- The interface leaves the encoding to each distributor. This module is one
+-- encoding distributors may share, so that a consumer's backend builds the
+-- `EncodedDatapoint` for any of them alike. The map holds five fields, each at
+-- one tag: `publishedAt` and `expiresAt` as `DVTime`, `schemaVersion` as
+-- `DVText`, `values` as `DVMap`, and `signature` as `DVText`.
+--
+-- The decode is strict on purpose: exactly these five keys, each under its tag,
+-- and nothing else. A lenient decode would let a submitter attach fields the
+-- signature does not cover, a `distributor` among them, and have them travel
+-- beside an authentic payload. The message names the field at fault, in the
+-- style of `DataStandard.Codecs.Quote.valuesToQuote`.
+module DataStandard.Codecs.Encoded
+  ( encodeSignedDataPoint
+  , decodeSignedDataPoint
+  , publishedAtField
+  , expiresAtField
+  , schemaVersionField
+  , valuesField
+  , signatureField
+  ) where
+
+import qualified DA.TextMap as TM
+
+import DataStandard.Codecs.Envelope (SignedDataPoint(..))
+import DataStandard.TypesV1 (DataValue(..), Values)
+
+-- | The field carrying `SignedDataPoint.publishedAt`, as `DVTime`.
+publishedAtField : Text
+publishedAtField = "publishedAt"
+
+-- | The field carrying `SignedDataPoint.expiresAt`, as `DVTime`.
+expiresAtField : Text
+expiresAtField = "expiresAt"
+
+-- | The field carrying `SignedDataPoint.schemaVersion`, as `DVText`.
+schemaVersionField : Text
+schemaVersionField = "schemaVersion"
+
+-- | The field carrying `SignedDataPoint.values`, as `DVMap`.
+valuesField : Text
+valuesField = "values"
+
+-- | The field carrying the signature over the payload, hex-encoded DER, as
+-- `DVText`.
+signatureField : Text
+signatureField = "signature"
+
+-- | Write a signed payload and its signature into an `EncodedDatapoint`'s
+-- values. Total, and the inverse of `decodeSignedDataPoint` on every payload.
+encodeSignedDataPoint : SignedDataPoint -> Text -> Values
+encodeSignedDataPoint payload signature = TM.fromList
+  [ (publishedAtField, DVTime payload.publishedAt)
+  , (expiresAtField, DVTime payload.expiresAt)
+  , (schemaVersionField, DVText payload.schemaVersion)
+  , (valuesField, DVMap payload.values)
+  , (signatureField, DVText signature)
+  ]
+
+-- | Read a signed payload and its signature back out of an `EncodedDatapoint`'s
+-- values, or explain why the map is not one. Fields are checked in envelope
+-- order, then the map is checked for any other key. Failures:
+-- `"missing field: <name>"`, `"wrong type for field: <name>"`,
+-- `"unexpected field: <name>"`. Decoding authenticates nothing: the result is
+-- what the submitter sent, until a signature check says otherwise.
+decodeSignedDataPoint : Values -> Either Text (SignedDataPoint, Text)
+decodeSignedDataPoint encoded = do
+  publishedAt <- requireTime publishedAtField
+  expiresAt <- requireTime expiresAtField
+  schemaVersion <- requireText schemaVersionField
+  values <- requireMap valuesField
+  signature <- requireText signatureField
+  case [ k | (k, _) <- TM.toList encoded, k `notElem` knownFields ] of
+    (extra :: _) -> Left ("unexpected field: " <> extra)
+    [] ->
+      let payload = SignedDataPoint with publishedAt, expiresAt, schemaVersion, values
+      in Right (payload, signature)
+  where
+    knownFields = [publishedAtField, expiresAtField, schemaVersionField, valuesField, signatureField]
+
+    require : Text -> Either Text DataValue
+    require key = case TM.lookup key encoded of
+      None -> Left ("missing field: " <> key)
+      Some v -> Right v
+
+    wrongType : Text -> Either Text a
+    wrongType key = Left ("wrong type for field: " <> key)
+
+    requireTime key = do
+      v <- require key
+      case v of
+        DVTime t -> Right t
+        _ -> wrongType key
+
+    requireText key = do
+      v <- require key
+      case v of
+        DVText t -> Right t
+        _ -> wrongType key
+
+    requireMap key = do
+      v <- require key
+      case v of
+        DVMap m -> Right m
+        _ -> wrongType key

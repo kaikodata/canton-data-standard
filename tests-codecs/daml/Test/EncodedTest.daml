@@ -1,0 +1,121 @@
+-- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | The wire encoding of a signed payload into an `EncodedDatapoint`'s values,
+-- in both directions: that the round trip is lossless, and that the strict
+-- decode refuses every map that is not exactly an encoded payload.
+--
+-- The negative half is about strictness, as for the quote decode. A decode that
+-- ignored an unrecognised field would let a submitter attach fields the
+-- signature does not cover, such as a `distributor`, and have them travel
+-- beside an authentic payload unnoticed.
+module Test.EncodedTest where
+
+import DA.Assert ((===))
+import DA.Foldable (forA_)
+import qualified DA.TextMap as TM
+import DA.Time (addRelTime, milliseconds)
+import Daml.Script
+
+import DataStandard.Codecs.Encoded
+import DataStandard.Codecs.Envelope (SignedDataPoint(..), hashSignedDataPoint)
+import DataStandard.Codecs.Quote (Quote(..), signedQuote)
+import DataStandard.Codecs.StructuralHash (epoch)
+import DataStandard.TypesV1 (DataValue(..), Values)
+
+fromMillis : Int -> Time
+fromMillis ms = addRelTime epoch (milliseconds ms)
+
+t0 : Time
+t0 = fromMillis 1768480245000
+
+t1 : Time
+t1 = fromMillis 1768483845000
+
+samplePayload : SignedDataPoint
+samplePayload = SignedDataPoint with
+  publishedAt = t0
+  expiresAt = t1
+  schemaVersion = "1.0.0"
+  values = TM.fromList [("feedId", DVText "EUR/USD"), ("rate", DVDecimal 1.0875)]
+
+sampleSignature : Text
+sampleSignature = "3046022100c3"
+
+sampleEncoded : Values
+sampleEncoded = encodeSignedDataPoint samplePayload sampleSignature
+
+-- | The field names are part of the wire format, so they are pinned.
+testFieldNames : Script ()
+testFieldNames = do
+  publishedAtField === "publishedAt"
+  expiresAtField === "expiresAt"
+  schemaVersionField === "schemaVersion"
+  valuesField === "values"
+  signatureField === "signature"
+
+-- | The encoded form: exactly the five fields, each under its tag.
+testEncodedShape : Script ()
+testEncodedShape = do
+  map fst (TM.toList sampleEncoded)
+    === ["expiresAt", "publishedAt", "schemaVersion", "signature", "values"]
+  TM.lookup publishedAtField sampleEncoded === Some (DVTime t0)
+  TM.lookup expiresAtField sampleEncoded === Some (DVTime t1)
+  TM.lookup schemaVersionField sampleEncoded === Some (DVText "1.0.0")
+  TM.lookup valuesField sampleEncoded === Some (DVMap samplePayload.values)
+  TM.lookup signatureField sampleEncoded === Some (DVText sampleSignature)
+
+-- | The round trip recovers the payload and the signature exactly, for a flat
+-- payload, a quote, a nested payload and an empty one, and so the payload's
+-- hash with them.
+testRoundTrip : Script ()
+testRoundTrip = do
+  let nested = samplePayload with
+        schemaVersion = "index-1.0.0"
+        values = TM.fromList
+          [ ("indexId", DVText "KK_IDX")
+          , ("constituents", DVList
+              [ DVMap (TM.fromList [("symbol", DVText "AAA"), ("weight", DVDecimal 0.6)])
+              , DVMap (TM.fromList [("values", DVText "a key named like an envelope field")])
+              ])
+          ]
+      quote = signedQuote t0 t1 Quote with feedId = "BTC/USD", price = 65000.0, priceTime = t0
+      empty = samplePayload with values = TM.empty
+  forA_ [samplePayload, nested, quote, empty] \payload -> do
+    decodeSignedDataPoint (encodeSignedDataPoint payload sampleSignature)
+      === Right (payload, sampleSignature)
+    case decodeSignedDataPoint (encodeSignedDataPoint payload sampleSignature) of
+      Right (decoded, _) -> hashSignedDataPoint decoded === hashSignedDataPoint payload
+      Left err -> abort err
+
+-- | Every field is required, and the message names the one that is missing.
+-- The fields are checked in envelope order, so an empty map reports the first.
+testMissingFieldRejected : Script ()
+testMissingFieldRejected = do
+  forA_ [publishedAtField, expiresAtField, schemaVersionField, valuesField, signatureField] \field ->
+    decodeSignedDataPoint (TM.delete field sampleEncoded) === Left ("missing field: " <> field)
+  decodeSignedDataPoint TM.empty === Left "missing field: publishedAt"
+
+-- | Every field is read at exactly its tag: a time sent as epoch-millisecond
+-- text, a schema version sent as a number, a payload sent as a list, or a
+-- signature sent as anything but text is refused, with the field named.
+testWrongTypeRejected : Script ()
+testWrongTypeRejected = do
+  let withField k v = TM.insert k v sampleEncoded
+      wrong k = Left ("wrong type for field: " <> k)
+  decodeSignedDataPoint (withField publishedAtField (DVText "1768480245000")) === wrong publishedAtField
+  decodeSignedDataPoint (withField expiresAtField (DVInt 1768483845000)) === wrong expiresAtField
+  decodeSignedDataPoint (withField schemaVersionField (DVInt 1)) === wrong schemaVersionField
+  decodeSignedDataPoint (withField valuesField (DVList [])) === wrong valuesField
+  decodeSignedDataPoint (withField signatureField DVNull) === wrong signatureField
+
+-- | A field outside the five is refused, even beside a complete payload: the
+-- signature covers none of it. A `distributor` field is the case that matters,
+-- since the distributor comes from the provider contract and never from the
+-- payload.
+testUnexpectedFieldRejected : Script ()
+testUnexpectedFieldRejected = do
+  decodeSignedDataPoint (TM.insert "distributor" (DVText "Mallory") sampleEncoded)
+    === Left "unexpected field: distributor"
+  decodeSignedDataPoint (TM.insert "metadata" (DVMap TM.empty) sampleEncoded)
+    === Left "unexpected field: metadata"

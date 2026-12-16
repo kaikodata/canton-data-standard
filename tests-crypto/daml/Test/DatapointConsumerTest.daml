@@ -1,0 +1,249 @@
+-- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | The one reference consumer, `DataConsumer.Trading`, end to end against both
+-- reference producers: one compiled `AcceptTrade` choice settles off a
+-- contract holding its data point and off a provider authenticating a payload
+-- signed off-ledger, with nothing but the choice's arguments telling the two
+-- apart.
+--
+-- The failure paths cover both sides of the split: the provider's messages
+-- (`"invalid signature"`, `"payload expired"`) propagate out of the consumer's
+-- choice unchanged, while `"untrusted distributor"`, `"unexpected schema
+-- version"`, `"asset pair mismatch"`, `"data published in the future"` and
+-- `"data too stale"` are checks the standard leaves to the consumer by design.
+module Test.DatapointConsumerTest where
+
+import DA.Assert ((===))
+import DA.Optional (isNone)
+import DA.Time (RelTime, addRelTime, hours, minutes)
+import Daml.Script
+
+import DataConsumer.Trading
+import DataProducer.PriceOracle
+import DataStandard.DataPointV1
+import SignedDatapointProducer.Provider
+
+import Test.Fixtures (isContractNotFound, noEncodedDatapoint, noExtraArgs, submitFailsMatching, submitFailsWith)
+import Test.PullFixtures
+
+-- | A seller and an offer to the fixture's consumer, as buyer, pinning the
+-- given distributor.
+createOfferFor : PullFixture -> Party -> Text -> Party -> RelTime -> Script (ContractId TradeOffer)
+createOfferFor f seller assetPair expectedDistributor maxQuoteAge =
+  submit seller $ createCmd TradeOffer with
+    seller
+    buyer = f.consumer
+    assetPair
+    quantity = 0.5
+    expectedDistributor
+    maxQuoteAge
+
+createOffer : PullFixture -> Party -> Script (ContractId TradeOffer)
+createOffer f seller = createOfferFor f seller "BTC/USD" f.distributor (hours 1)
+
+-- | Accept an offer through the given provider and payload.
+accept : ContractId DatapointProvider -> EncodedDatapoint -> AcceptTrade
+accept providerCid encodedDatapoint = AcceptTrade with
+  providerCid, encodedDatapoint, extraArgs = noExtraArgs
+
+-- THE acceptance test. One distributor runs both reference producers: a
+-- published price (push) and a signed-payload provider (pull), at the same
+-- schema. The same offer template and the same compiled `AcceptTrade` settle
+-- once off each, and each settlement records the pair it settled on.
+testOneConsumerSettlesOffPushAndPull : Script ()
+testOneConsumerSettlesOffPushAndPull = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  now <- getTime
+
+  -- Push: the distributor publishes a contract holding its data point.
+  let pushPublished = addRelTime now (minutes (-2))
+      pushExpires = addRelTime now (hours 1)
+  priceTpl <- submit f.distributor $ createCmd PublishedPrice with
+    oracle = f.distributor, assetPair = "BTC/USD", price = 64000.0
+    at = pushPublished, expiresAt = pushExpires
+  Some pushDisc <- queryDisclosure f.distributor priceTpl
+  let pushCid = toInterfaceContractId @DatapointProvider priceTpl
+  pushOffer <- createOffer f seller
+  pushSettlementCid <- submit (actAs f.consumer <> disclose pushDisc) $
+    exerciseCmd pushOffer (accept pushCid noEncodedDatapoint)
+  Some pushSettlement <- queryContractId f.consumer pushSettlementCid
+  pushSettlement.price === 64000.0
+  pushSettlement.totalAmount === 32000.0
+  pushSettlement.distributor === f.distributor
+  pushSettlement.publishedAt === pushPublished
+  pushSettlement.expiresAt === pushExpires
+  pushSettlement.providerCid === pushCid
+  pushSettlement.encodedDatapoint === noEncodedDatapoint
+
+  -- Pull: the same distributor signs a payload off-ledger; the buyer hands it
+  -- to the provider through the very same choice.
+  let payload = livePayload now
+  enc <- signAndEncode f.keyPair.privateKey payload
+  pullOffer <- createOffer f seller
+  pullSettlementCid <- submit (actAs f.consumer <> disclose f.disc) $
+    exerciseCmd pullOffer (accept f.providerCid enc)
+  Some pullSettlement <- queryContractId f.consumer pullSettlementCid
+  pullSettlement.price === 65000.0
+  pullSettlement.totalAmount === 32500.0
+  pullSettlement.distributor === f.distributor
+  pullSettlement.publishedAt === payload.publishedAt
+  pullSettlement.expiresAt === payload.expiresAt
+  pullSettlement.providerCid === f.providerCid
+  -- The recorded payload is the evidence: it carries the signature, so the
+  -- price can be re-verified later without the provider contract.
+  pullSettlement.encodedDatapoint === enc
+
+-- A read leaves the provider untouched, because the choice is nonconsuming. One
+-- contract therefore serves any number of settlements with no contention
+-- between the consumers using it.
+testProviderSurvivesSettlement : Script ()
+testProviderSurvivesSettlement = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  now <- getTime
+  enc <- signAndEncode f.keyPair.privateKey (livePayload now)
+  offer1 <- createOffer f seller
+  offer2 <- createOffer f seller
+  _ <- submit (actAs f.consumer <> disclose f.disc) $ exerciseCmd offer1 (accept f.providerCid enc)
+  _ <- submit (actAs f.consumer <> disclose f.disc) $ exerciseCmd offer2 (accept f.providerCid enc)
+  Some p <- queryContractId f.distributor f.providerTpl
+  p.publicKey === f.keyPair.publicKey
+
+-- Rotation is revocation at the consumer too: the retired provider no longer
+-- reads, and the replacement settles a payload signed under the new key.
+testRotationRetiresTheOldKey : Script ()
+testRotationRetiresTheOldKey = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  now <- getTime
+  let payload = livePayload now
+  oldEnc <- signAndEncode f.keyPair.privateKey payload
+  newKeyPair <- secp256k1generatekeypair
+  newTpl <- submit f.distributor $ exerciseCmd f.providerTpl RotateKey with
+    newPublicKey = newKeyPair.publicKey
+  staleOffer <- createOffer f seller
+  submitFailsMatching f.consumer f.disc
+    (exerciseCmd staleOffer (accept f.providerCid oldEnc))
+    isContractNotFound "a retired provider no longer reads"
+  Some newDisc <- queryDisclosure f.distributor newTpl
+  newEnc <- signAndEncode newKeyPair.privateKey payload
+  newOffer <- createOffer f seller
+  settlementCid <- submit (actAs f.consumer <> disclose newDisc) $
+    exerciseCmd newOffer (accept (toInterfaceContractId @DatapointProvider newTpl) newEnc)
+  Some s <- queryContractId f.consumer settlementCid
+  s.distributor === f.distributor
+
+-- A consumer gate: the provider is authentic, but its distributor is not the
+-- one this buyer agreed to settle on.
+testUntrustedDistributorRejected : Script ()
+testUntrustedDistributorRejected = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  other <- allocateParty "OtherDistributor"
+  now <- getTime
+  enc <- signAndEncode f.keyPair.privateKey (livePayload now)
+  offerCid <- createOfferFor f seller "BTC/USD" other (hours 1)
+  submitFailsWith f.consumer f.disc (exerciseCmd offerCid (accept f.providerCid enc))
+    "untrusted distributor"
+
+-- A consumer gate: a genuinely signed payload under another schema is refused
+-- before any field is read.
+testUnexpectedSchemaRejected : Script ()
+testUnexpectedSchemaRejected = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  now <- getTime
+  enc <- signAndEncode f.keyPair.privateKey ((livePayload now) with schemaVersion = "quote-1")
+  offerCid <- createOffer f seller
+  submitFailsWith f.consumer f.disc (exerciseCmd offerCid (accept f.providerCid enc))
+    "unexpected schema version"
+
+-- A consumer gate: one key signs every feed the distributor publishes, so the
+-- consumer checks the feed itself.
+testAssetPairMismatchRejected : Script ()
+testAssetPairMismatchRejected = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  now <- getTime
+  enc <- signAndEncode f.keyPair.privateKey (livePayload now)
+  offerCid <- createOfferFor f seller "ETH/USD" f.distributor (hours 1)
+  submitFailsWith f.consumer f.disc (exerciseCmd offerCid (accept f.providerCid enc))
+    "asset pair mismatch"
+
+-- A consumer gate: a payload published in the future, though live by its own
+-- window, would read as fresh, so it is refused.
+testFutureDatedPayloadRejected : Script ()
+testFutureDatedPayloadRejected = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  now <- getTime
+  enc <- signAndEncode f.keyPair.privateKey
+    (pricePayload (addRelTime now (minutes 30)) (addRelTime now (hours 1)) "BTC/USD" 65000.0)
+  offerCid <- createOffer f seller
+  submitFailsWith f.consumer f.disc (exerciseCmd offerCid (accept f.providerCid enc))
+    "data published in the future"
+
+-- A consumer gate on top of the signed expiry: the payload is still live by its
+-- own window, but older than this buyer's staleness policy.
+testStalePayloadRejected : Script ()
+testStalePayloadRejected = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  now <- getTime
+  enc <- signAndEncode f.keyPair.privateKey
+    (pricePayload (addRelTime now (hours (-2))) (addRelTime now (hours 1)) "BTC/USD" 65000.0)
+  offerCid <- createOfferFor f seller "BTC/USD" f.distributor (hours 1)
+  submitFailsWith f.consumer f.disc (exerciseCmd offerCid (accept f.providerCid enc))
+    "data too stale"
+
+-- The provider's message, propagated out of the consumer's choice: a tampered
+-- price leaves the signature valid DER but bound to a different payload.
+testTamperedPriceRejectedWithProviderMessage : Script ()
+testTamperedPriceRejectedWithProviderMessage = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  now <- getTime
+  let payload = livePayload now
+  sig <- signV3 f.keyPair.privateKey payload
+  offerCid <- createOffer f seller
+  submitFailsWith f.consumer f.disc
+    (exerciseCmd offerCid
+      (accept f.providerCid (encoded (payload with values = priceValues "BTC/USD" 1.0) sig)))
+    "invalid signature"
+
+-- The provider's message again: a signature by a key the provider does not hold.
+testForeignSignatureRejected : Script ()
+testForeignSignatureRejected = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  attacker <- secp256k1generatekeypair
+  now <- getTime
+  enc <- signAndEncode attacker.privateKey (livePayload now)
+  offerCid <- createOffer f seller
+  submitFailsWith f.consumer f.disc (exerciseCmd offerCid (accept f.providerCid enc))
+    "invalid signature"
+
+-- The signed expiry is the provider's replay bound, and it aborts the
+-- consumer's transaction with the provider's message.
+testExpiredPayloadRejected : Script ()
+testExpiredPayloadRejected = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  now <- getTime
+  enc <- signAndEncode f.keyPair.privateKey
+    (pricePayload (addRelTime now (hours (-2))) (addRelTime now (minutes (-30))) "BTC/USD" 65000.0)
+  offerCid <- createOffer f seller
+  submitFailsWith f.consumer f.disc (exerciseCmd offerCid (accept f.providerCid enc))
+    "payload expired"
+
+-- The seller can withdraw an offer the buyer has not accepted.
+testSellerCancelsOffer : Script ()
+testSellerCancelsOffer = do
+  f <- setupPull
+  seller <- allocateParty "Seller"
+  offerCid <- createOffer f seller
+  submit seller $ exerciseCmd offerCid CancelOffer
+  gone <- queryContractId seller offerCid
+  assertMsg "a cancelled offer must be archived" (isNone gone)

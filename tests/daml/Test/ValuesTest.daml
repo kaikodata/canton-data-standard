@@ -13,6 +13,7 @@ import Daml.Script
 
 import DataStandard.Codecs.Values (insertField, insertOmittableField, lookupField)
 import DataStandard.TypesV1
+import Test.Templates (Entitlement(..), TestFeed)
 
 testTypedFieldRoundTrips : Script ()
 testTypedFieldRoundTrips = do
@@ -183,3 +184,19 @@ testInsertOmittableField = do
   vs === insertField "bid" (101 : Int) TM.empty
   TM.member "ask" vs === False
   insertOmittableField "bid" (None : Optional Int) vs === TM.empty
+
+-- A contract id goes in as `DVContractId` and comes back at whichever template
+-- the reader asks for: the template is not recorded, so asking for the wrong
+-- one still answers, and the `fetch` that follows is what refuses it
+-- (`Test.ChoiceContextTest`). A value of another type is no contract id.
+testContractIdRoundTrips : Script ()
+testContractIdRoundTrips = do
+  distributor <- allocateParty "Distributor"
+  subscriber <- allocateParty "Subscriber"
+  cid <- submit distributor $ createCmd Entitlement with distributor, subscriber
+  let vs = insertField "entitlement" cid TM.empty
+  TM.lookup "entitlement" vs === Some (DVContractId (coerceContractId cid))
+  lookupField "entitlement" vs === Some cid
+  (lookupField "entitlement" vs : Optional (ContractId TestFeed)) === Some (coerceContractId cid)
+  (lookupField "entitlement" vs : Optional Text) === None
+  (lookupField "rate" (insertField "rate" (1.0 : Decimal) TM.empty) : Optional (ContractId Entitlement)) === None

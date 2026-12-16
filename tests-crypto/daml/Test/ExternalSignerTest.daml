@@ -25,11 +25,12 @@ import DA.Time (addRelTime, milliseconds)
 import Daml.Script
 
 import DataStandard.Codecs.Envelope
-  ( hashSignedDataPoint, signingHash, v2DataPointHashCodecId, v3DataPointHashCodecId )
+  ( SignedDataPoint(..), hashSignedDataPoint, signingHash, v2DataPointHashCodecId
+  , v3DataPointHashCodecId )
 import DataStandard.Codecs.Quote (Quote(..), signedQuote, verifiedQuote)
 import DataStandard.Codecs.StructuralHash (epoch)
-import DataStandard.Codecs.Verify (verifyDataPointWith)
-import DataStandard.TypesV1 (DataValue(..), SignedDataPoint(..))
+import DataStandard.Codecs.Verify (verifyDataPoint)
+import DataStandard.TypesV1 (DataValue(..))
 
 fromMillis : Int -> Time
 fromMillis ms = addRelTime epoch (milliseconds ms)
@@ -86,7 +87,7 @@ testExternalHashesAgree =
 testPythonSignatureVerifies : Script ()
 testPythonSignatureVerifies = do
   distributor <- allocateParty "PythonDistributor"
-  v <- expectRight (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId t0 pythonPayload pythonSig)
+  v <- expectRight (verifyDataPoint distributor pythonPubKey v2DataPointHashCodecId t0 pythonPayload pythonSig)
   v.distributor === distributor
   v.schemaVersion === "1.0.0"
   TM.lookup "rate" v.values === Some (DVDecimal 1.0875)
@@ -100,7 +101,7 @@ testPythonSignatureBoundToPayload : Script ()
 testPythonSignatureBoundToPayload = do
   distributor <- allocateParty "PythonDistributor"
   let check payload = expectLeft "invalid signature"
-        (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId t0 payload pythonSig)
+        (verifyDataPoint distributor pythonPubKey v2DataPointHashCodecId t0 payload pythonSig)
   check (pythonPayload with values = TM.insert "rate" (DVDecimal 1.0876) pythonPayload.values)
   check (pythonPayload with schemaVersion = "1.0.1")
   check (pythonPayload with expiresAt = addRelTime t1 (milliseconds 1000))
@@ -113,9 +114,9 @@ testForeignSignatureRejected = do
   other <- secp256k1generatekeypair
   otherSig <- secp256k1sign other.privateKey pythonPayloadHash
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId t0 pythonPayload otherSig)
+    (verifyDataPoint distributor pythonPubKey v2DataPointHashCodecId t0 pythonPayload otherSig)
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor other.publicKey v2DataPointHashCodecId t0 pythonPayload pythonSig)
+    (verifyDataPoint distributor other.publicKey v2DataPointHashCodecId t0 pythonPayload pythonSig)
 
 -- An externally signed payload is still subject to the validity window. However
 -- good its signature is, an expired payload is refused.
@@ -123,7 +124,7 @@ testExternalSignaturesRespectExpiry : Script ()
 testExternalSignaturesRespectExpiry = do
   distributor <- allocateParty "Distributor"
   expectLeft "payload expired"
-    (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId (addRelTime t1 (milliseconds 1))
+    (verifyDataPoint distributor pythonPubKey v2DataPointHashCodecId (addRelTime t1 (milliseconds 1))
       pythonPayload pythonSig)
 
 -- Python side, v3: the domain-separated fixture
@@ -157,7 +158,7 @@ testPythonV3SignatureVerifies : Script ()
 testPythonV3SignatureVerifies = do
   distributor <- allocateParty "PythonDistributor"
   v <- expectRight
-    (verifyDataPointWith distributor pythonV3PubKey v3DataPointHashCodecId t0 pythonPayload pythonV3Sig)
+    (verifyDataPoint distributor pythonV3PubKey v3DataPointHashCodecId t0 pythonPayload pythonV3Sig)
   v.distributor === distributor
   TM.lookup "rate" v.values === Some (DVDecimal 1.0875)
   v.canonicalHash === pythonPayloadHash
@@ -171,16 +172,16 @@ testExternalCodecsDoNotCrossVerify : Script ()
 testExternalCodecsDoNotCrossVerify = do
   distributor <- allocateParty "PythonDistributor"
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor pythonPubKey v3DataPointHashCodecId t0 pythonPayload pythonSig)
+    (verifyDataPoint distributor pythonPubKey v3DataPointHashCodecId t0 pythonPayload pythonSig)
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor pythonV3PubKey v2DataPointHashCodecId t0 pythonPayload pythonV3Sig)
+    (verifyDataPoint distributor pythonV3PubKey v2DataPointHashCodecId t0 pythonPayload pythonV3Sig)
 
 -- The v3 signature stays bound to the payload it was made over.
 testPythonV3SignatureBoundToPayload : Script ()
 testPythonV3SignatureBoundToPayload = do
   distributor <- allocateParty "PythonDistributor"
   let check payload = expectLeft "invalid signature"
-        (verifyDataPointWith distributor pythonV3PubKey v3DataPointHashCodecId t0 payload pythonV3Sig)
+        (verifyDataPoint distributor pythonV3PubKey v3DataPointHashCodecId t0 payload pythonV3Sig)
   check (pythonPayload with values = TM.insert "rate" (DVDecimal 1.0876) pythonPayload.values)
   check (pythonPayload with schemaVersion = "1.0.1")
   check (pythonPayload with expiresAt = addRelTime t1 (milliseconds 1000))
@@ -228,7 +229,7 @@ testGoHashAgrees =
 testGoQuoteSignatureVerifies : Script ()
 testGoQuoteSignatureVerifies = do
   distributor <- allocateParty "GoDistributor"
-  v <- expectRight (verifyDataPointWith distributor goSignerPubKey v2DataPointHashCodecId (fromMillis 1717000005000) goPayload goQuoteSig)
+  v <- expectRight (verifyDataPoint distributor goSignerPubKey v2DataPointHashCodecId (fromMillis 1717000005000) goPayload goQuoteSig)
   v.distributor === distributor
   v.canonicalHash === goPayloadHash
   v.publicKey === goSignerPubKey
@@ -250,7 +251,7 @@ testGoQuoteSignatureBoundToPayload = do
         price = 1.0825
         priceTime = fromMillis 1717000004500
       check payload = expectLeft "invalid signature"
-        (verifyDataPointWith distributor goSignerPubKey v2DataPointHashCodecId t0 payload goQuoteSig)
+        (verifyDataPoint distributor goSignerPubKey v2DataPointHashCodecId t0 payload goQuoteSig)
   check (signedQuote t0 t1 (base with price = 1.0826))
   check (signedQuote t0 t1 (base with feedId = "KK_RFR_EURCHF"))
   check (signedQuote t0 t1 (base with priceTime = addRelTime base.priceTime (milliseconds 1)))
@@ -263,6 +264,6 @@ testExternalFixturesDoNotCrossVerify : Script ()
 testExternalFixturesDoNotCrossVerify = do
   distributor <- allocateParty "Distributor"
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor pythonPubKey v2DataPointHashCodecId (fromMillis 1717000005000) goPayload goQuoteSig)
+    (verifyDataPoint distributor pythonPubKey v2DataPointHashCodecId (fromMillis 1717000005000) goPayload goQuoteSig)
   expectLeft "invalid signature"
-    (verifyDataPointWith distributor goSignerPubKey v2DataPointHashCodecId t0 pythonPayload pythonSig)
+    (verifyDataPoint distributor goSignerPubKey v2DataPointHashCodecId t0 pythonPayload pythonSig)

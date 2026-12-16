@@ -1,7 +1,7 @@
 -- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
--- | The test suite's own implementations of the standard's interfaces.
+-- | The test suite's own implementations of the standard's interface.
 --
 -- They live in a package of their own, separate from the scripts that use them,
 -- because a package that defines templates and also depends on `daml-script`
@@ -11,12 +11,14 @@
 module Test.Templates where
 
 import qualified DA.TextMap as TM
+import DA.Time (addRelTime, hours)
 
 import DataStandard.DataPointV1
 import DataStandard.TypesV1
 
--- | A minimal `PublishedDataPoint` implementation, just enough to exercise the
--- interface. The full example templates live in `examples/`.
+-- | A minimal `DatapointProvider` implementation holding its data point, just
+-- enough to exercise the interface. The full example templates live in
+-- `examples/`.
 --
 -- Its payload is deliberately not a quote and not the examples' schema: it
 -- carries `feedId`/`rate` under schema "1.0.0", which is what makes it the
@@ -28,18 +30,113 @@ template TestFeed
     feedId     : Text
     rate       : Decimal
     at         : Time
+    expiresAt  : Time
     meta       : Metadata
   where
     signatory oracle
     observer subscriber
+    ensure expiresAt >= at
 
-    interface instance PublishedDataPoint for TestFeed where
-      view = PublishedDataPointView with
-        distributor   = oracle
-        publishedAt   = at
-        schemaVersion = "1.0.0"
-        values        = TM.fromList
-          [ ("feedId", DVText feedId)
-          , ("rate",   DVDecimal rate)
-          ]
-        metadata      = meta
+    interface instance DatapointProvider for TestFeed where
+      view = DatapointProviderView with
+        distributor = oracle
+        datapoint   = Some (testFeedDatapoint this)
+      datapointProvider_decodeImpl _ arg = decodeHeld (testFeedDatapoint this) arg
+
+-- | A provider whose implementation returns whatever `distributor` it was
+-- created with, whether or not that party signs the contract. It stands for a
+-- rogue or faulty implementation: the interface's own check refuses its read
+-- unless `claimed` is a signatory.
+template ClaimingFeed
+  with
+    operator   : Party
+    claimed    : Party
+    subscriber : Party
+  where
+    signatory operator
+    observer subscriber
+
+    interface instance DatapointProvider for ClaimingFeed where
+      view = DatapointProviderView with
+        distributor = claimed
+        datapoint   = None
+      datapointProvider_decodeImpl _ _ = do
+        now <- getTime
+        pure DatapointView with
+          distributor   = claimed
+          publishedAt   = now
+          expiresAt     = addRelTime now (hours 1)
+          schemaVersion = "1.0.0"
+          values        = TM.fromList [("rate", DVDecimal 1.0)]
+          metadata      = Metadata with values = TM.empty
+
+-- | The data point a `TestFeed` holds.
+testFeedDatapoint : TestFeed -> DatapointView
+testFeedDatapoint feed = DatapointView with
+  distributor   = feed.oracle
+  publishedAt   = feed.at
+  expiresAt     = feed.expiresAt
+  schemaVersion = "1.0.0"
+  values        = TM.fromList
+    [ ("feedId", DVText feed.feedId)
+    , ("rate",   DVDecimal feed.rate)
+    ]
+  metadata      = feed.meta
+
+-- | The decode of a contract holding its data point: it takes no encoded
+-- payload, and returns the data point it holds until ledger time passes the
+-- data point's `expiresAt`, the boundary instant included.
+decodeHeld : DatapointView -> DatapointProvider_Decode -> Update DatapointView
+decodeHeld dp arg = do
+  assertMsg "push data point takes no encoded payload"
+    (TM.null arg.encodedDatapoint.encodedValues)
+  now <- getTime
+  assertMsg "data point expired" (now <= dp.expiresAt)
+  pure dp
+
+-- | A subscriber's right to read `distributor`'s gated feed. It is what a
+-- `GatedFeed` read checks, handed over by contract id in the choice context.
+template Entitlement
+  with
+    distributor : Party
+    subscriber  : Party
+  where
+    signatory distributor
+    observer subscriber
+
+-- | A provider that serves its data point only to a party holding an
+-- `Entitlement` from the same distributor, passed as a `DVContractId` under
+-- the context key `entitlement`. It stands for a paid feed gated on a
+-- subscription: the provider contract is shared by every reader, so who may
+-- read it is decided per read, from the choice context.
+template GatedFeed
+  with
+    oracle    : Party
+    at        : Time
+    expiresAt : Time
+  where
+    signatory oracle
+    ensure expiresAt >= at
+
+    interface instance DatapointProvider for GatedFeed where
+      view = DatapointProviderView with
+        distributor = oracle
+        datapoint   = None
+      datapointProvider_decodeImpl _ arg = do
+        entitlementCid <- case TM.lookup "entitlement" arg.extraArgs.context.values of
+          Some (DVContractId cid) -> pure (coerceContractId cid : ContractId Entitlement)
+          _ -> abort "no entitlement in the choice context"
+        entitlement <- fetch entitlementCid
+        assertMsg "entitlement is not from this distributor" (entitlement.distributor == oracle)
+        assertMsg "entitlement is not the reader's" (entitlement.subscriber == arg.actor)
+        decodeHeld (gatedFeedDatapoint this) arg
+
+-- | The data point a `GatedFeed` serves.
+gatedFeedDatapoint : GatedFeed -> DatapointView
+gatedFeedDatapoint feed = DatapointView with
+  distributor   = feed.oracle
+  publishedAt   = feed.at
+  expiresAt     = feed.expiresAt
+  schemaVersion = "1.0.0"
+  values        = TM.fromList [("rate", DVDecimal 1.0432)]
+  metadata      = Metadata with values = TM.empty

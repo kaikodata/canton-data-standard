@@ -1,0 +1,169 @@
+-- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | Tests for a pull provider through `DatapointProvider`, on the paths that
+-- need no valid signature: the view, the visibility and authority gates on
+-- `DatapointProvider_Decode`, the refusal of a payload that is not one, and key
+-- rotation.
+--
+-- A decode that succeeds needs a signature, and Daml Script's signing helpers
+-- run in-memory only, so those paths are in `tests-crypto`. Staying crypto-free
+-- is what lets this suite's DAR run against a live ledger.
+module Test.PullProviderTest where
+
+import DA.Assert ((===))
+import DA.Optional (isNone, isSome)
+import qualified DA.TextMap as TM
+import DA.Time (addRelTime, hours)
+import Daml.Script
+
+import DataStandard.Codecs.Encoded (encodeSignedDataPoint)
+import DataStandard.Codecs.Envelope (SignedDataPoint(..))
+import DataStandard.Codecs.StructuralHash (contractIdHasNoHash)
+import DataStandard.Codecs.Values (toDataValue)
+import DataStandard.DataPointV1
+import DataStandard.TypesV1 (DataValue(..))
+import SignedDatapointProducer.Provider
+
+import Test.Fixtures
+
+-- A key fixture: hex DER-SPKI in shape, though nothing on these paths checks
+-- it.
+samplePublicKey : Text
+samplePublicKey = "3056301006072a8648ce3d020106052b8104000a03420004aa"
+
+rotatedPublicKey : Text
+rotatedPublicKey = "3056301006072a8648ce3d020106052b8104000a03420004bb"
+
+createProvider : Party -> Script (ContractId SignedDatapointProvider)
+createProvider distributor = submit distributor $ createCmd SignedDatapointProvider with
+  distributor
+  publicKey = samplePublicKey
+
+decodeAs : Party -> ContractId SignedDatapointProvider -> Commands DatapointView
+decodeAs actor providerCid =
+  exerciseCmd (toInterfaceContractId @DatapointProvider providerCid)
+    DatapointProvider_Decode with
+      encodedDatapoint = noEncodedDatapoint
+      extraArgs = noExtraArgs
+      actor
+
+-- The view names the distributor and holds no data point: a pull provider
+-- decodes payloads delivered off-ledger, so there is nothing for an off-ledger
+-- reader to read on the contract itself.
+testViewNamesDistributorAndHoldsNoDatapoint : Script ()
+testViewNamesDistributorAndHoldsNoDatapoint = do
+  distributor <- allocateParty "Distributor"
+  providerCid <- createProvider distributor
+  Some v <- queryInterfaceContractId distributor
+    (toInterfaceContractId @DatapointProvider providerCid)
+  v.distributor === distributor
+  v.datapoint === None
+
+-- A pull provider authenticates a payload or fails; an empty one is not a
+-- payload, and the strict decode names the first field it lacks. The
+-- provider is read through explicit disclosure, as a consumer reads it.
+testEmptyPayloadRefused : Script ()
+testEmptyPayloadRefused = do
+  distributor <- allocateParty "Distributor"
+  consumer <- allocateParty "Consumer"
+  providerCid <- createProvider distributor
+  Some disc <- queryDisclosure distributor providerCid
+  submitFailsWith consumer disc (decodeAs consumer providerCid) "missing field: publishedAt"
+  active <- queryContractId distributor providerCid
+  assertMsg "a refused read leaves the provider active" (isSome active)
+
+testDecodeWithoutDisclosureFails : Script ()
+testDecodeWithoutDisclosureFails = do
+  distributor <- allocateParty "Distributor"
+  consumer <- allocateParty "Consumer"
+  providerCid <- createProvider distributor
+  submitFailsMatchingNoDisclosure consumer (decodeAs consumer providerCid)
+    isContractNotFound "the consumer cannot see an undisclosed provider"
+
+-- The choice self-authorises the named actor and only that actor, so a
+-- submitter cannot run the distributor's code with a party it cannot act as.
+testDecodeAsAnotherActorFails : Script ()
+testDecodeAsAnotherActorFails = do
+  distributor <- allocateParty "Distributor"
+  consumer <- allocateParty "Consumer"
+  other <- allocateParty "Other"
+  providerCid <- createProvider distributor
+  Some disc <- queryDisclosure distributor providerCid
+  submitFailsMatching consumer disc (decodeAs other providerCid)
+    isAuthorizationFailure "the consumer cannot decode as another actor"
+
+-- Rotation replaces the contract. The old provider is archived, so a consumer
+-- holding its id fails fast instead of verifying against a retired key, and
+-- the replacement holds the new key for the same distributor.
+testRotateKeyReplacesTheProvider : Script ()
+testRotateKeyReplacesTheProvider = do
+  distributor <- allocateParty "Distributor"
+  providerCid <- createProvider distributor
+  newCid <- submit distributor $ exerciseCmd providerCid RotateKey with
+    newPublicKey = rotatedPublicKey
+  old <- queryContractId distributor providerCid
+  assertMsg "the rotated provider must be archived" (isNone old)
+  Some p <- queryContractId distributor newCid
+  p.publicKey === rotatedPublicKey
+  p.distributor === distributor
+
+-- Only the distributor rotates its own key.
+testConsumerCannotRotateKey : Script ()
+testConsumerCannotRotateKey = do
+  distributor <- allocateParty "Distributor"
+  consumer <- allocateParty "Consumer"
+  providerCid <- createProvider distributor
+  Some disc <- queryDisclosure distributor providerCid
+  submitFailsMatching consumer disc
+    (exerciseCmd providerCid RotateKey with newPublicKey = rotatedPublicKey)
+    isAuthorizationFailure "a consumer cannot rotate the distributor's key"
+
+-- The payload never names the distributor: a field the strict decode does not
+-- know is refused, so a submitter cannot attach a `distributor` to an
+-- otherwise complete payload and have it read. The decode refuses it before
+-- any signature is checked, so no valid signature is needed here.
+testPayloadNamingADistributorRefused : Script ()
+testPayloadNamingADistributorRefused = do
+  distributor <- allocateParty "Distributor"
+  consumer <- allocateParty "Consumer"
+  now <- getTime
+  providerCid <- createProvider distributor
+  Some disc <- queryDisclosure distributor providerCid
+  let payload = SignedDataPoint with
+        publishedAt = now
+        expiresAt = addRelTime now (hours 1)
+        schemaVersion = "1.0.0"
+        values = TM.fromList [("assetPair", DVText "BTC/USD"), ("price", DVDecimal 65000.0)]
+      encoded = TM.insert "distributor" (DVParty consumer)
+        (encodeSignedDataPoint payload "3044")
+  submitFailsWith consumer disc
+    (exerciseCmd (toInterfaceContractId @DatapointProvider providerCid)
+      DatapointProvider_Decode with
+        encodedDatapoint = EncodedDatapoint with encodedValues = encoded
+        extraArgs = noExtraArgs
+        actor = consumer)
+    "unexpected field: distributor"
+
+-- A contract id has no structural hash, so a payload carrying one cannot be
+-- verified: the provider fails while hashing it, before any signature check,
+-- with the library's own message rather than "invalid signature".
+testPayloadCarryingAContractIdRefused : Script ()
+testPayloadCarryingAContractIdRefused = do
+  distributor <- allocateParty "Distributor"
+  consumer <- allocateParty "Consumer"
+  now <- getTime
+  providerCid <- createProvider distributor
+  Some disc <- queryDisclosure distributor providerCid
+  let payload = SignedDataPoint with
+        publishedAt = now
+        expiresAt = addRelTime now (hours 1)
+        schemaVersion = "1.0.0"
+        values = TM.fromList [("price", DVDecimal 65000.0), ("source", toDataValue providerCid)]
+  submitFailsWith consumer disc
+    (exerciseCmd (toInterfaceContractId @DatapointProvider providerCid)
+      DatapointProvider_Decode with
+        encodedDatapoint = EncodedDatapoint with encodedValues = encodeSignedDataPoint payload "3044"
+        extraArgs = noExtraArgs
+        actor = consumer)
+    contractIdHasNoHash

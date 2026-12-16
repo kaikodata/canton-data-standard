@@ -1,13 +1,20 @@
 -- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
--- | Tests for the `PublishedDataPoint` interface: reading the view, the metadata
--- extensibility channel, and the disclosure-gated `PublishedDataPoint_Fetch` choice.
+-- | Tests for the `DatapointProvider` interface on the push path, a contract
+-- holding its data point: the view off-ledger readers see, the metadata
+-- extensibility channel, and the `DatapointProvider_Decode` choice, which is
+-- authorised by the actor alone and gated by visibility.
+--
+-- Every time here is an offset of an hour or more from the script's clock, so
+-- each test holds on a live ledger whose clock moves. The exact-instant expiry
+-- boundary needs a clock that stands still, and is tested in `tests-crypto`.
 module Test.DataPointV1Test where
 
 import DA.Assert ((===))
 import DA.Optional (isSome)
 import qualified DA.TextMap as TM
+import DA.Time (addRelTime, hours)
 import Daml.Script
 
 import DataStandard.Codecs.Values (emptyMetadata)
@@ -16,18 +23,38 @@ import DataStandard.TypesV1
 import Test.Fixtures
 import Test.Templates
 
-testSubscriberReadsViewThroughInterface : Script ()
-testSubscriberReadsViewThroughInterface = do
+-- | A `TestFeed` from `oracle` to `subscriber`, live for the next hour.
+createFeed : Party -> Party -> Metadata -> Script (ContractId TestFeed)
+createFeed oracle subscriber meta = do
+  now <- getTime
+  submit oracle $ createCmd TestFeed with
+    oracle, subscriber, feedId = "eurc-usd", rate = 1.0432, at = now
+    expiresAt = addRelTime now (hours 1)
+    meta
+
+decodeAs : Party -> ContractId TestFeed -> Commands DatapointView
+decodeAs actor feedCid =
+  exerciseCmd (toInterfaceContractId @DatapointProvider feedCid)
+    DatapointProvider_Decode with
+      encodedDatapoint = noEncodedDatapoint
+      extraArgs = noExtraArgs
+      actor
+
+-- The provider view carries the held data point, so an off-ledger reader sees
+-- it without exercising anything.
+testViewCarriesHeldDatapoint : Script ()
+testViewCarriesHeldDatapoint = do
   oracle     <- allocateParty "Oracle"
   subscriber <- allocateParty "Subscriber"
   now        <- getTime
-  feedCid <- submit oracle $ createCmd TestFeed with
-    oracle, subscriber, feedId = "eurc-usd", rate = 1.0432, at = now
-    meta = emptyMetadata
-  Some v <- queryInterfaceContractId subscriber
-    (toInterfaceContractId @PublishedDataPoint feedCid)
+  feedCid <- createFeed oracle subscriber emptyMetadata
+  Some pv <- queryInterfaceContractId subscriber
+    (toInterfaceContractId @DatapointProvider feedCid)
+  pv.distributor === oracle
+  Some v <- pure pv.datapoint
   v.distributor   === oracle
   v.publishedAt   === now
+  v.expiresAt     === addRelTime now (hours 1)
   v.schemaVersion === "1.0.0"
   TM.lookup "feedId" v.values === Some (DVText "eurc-usd")
   TM.lookup "rate"   v.values === Some (DVDecimal 1.0432)
@@ -36,12 +63,11 @@ testMetadataKeysAreReadableAndIgnorable : Script ()
 testMetadataKeysAreReadableAndIgnorable = do
   oracle     <- allocateParty "Oracle"
   subscriber <- allocateParty "Subscriber"
-  now        <- getTime
-  feedCid <- submit oracle $ createCmd TestFeed with
-    oracle, subscriber, feedId = "eurc-usd", rate = 1.0432, at = now
-    meta = Metadata with values = TM.fromList [("exampleoracle.com/source", "reference-implementation")]
-  Some v <- queryInterfaceContractId subscriber
-    (toInterfaceContractId @PublishedDataPoint feedCid)
+  feedCid <- createFeed oracle subscriber
+    (Metadata with values = TM.fromList [("exampleoracle.com/source", "reference-implementation")])
+  Some pv <- queryInterfaceContractId subscriber
+    (toInterfaceContractId @DatapointProvider feedCid)
+  Some v <- pure pv.datapoint
   TM.lookup "exampleoracle.com/source"  v.metadata.values === Some "reference-implementation"
   TM.lookup "exampleoracle.com/unknown" v.metadata.values === None
 
@@ -49,59 +75,138 @@ testMetadataDefaultsEmpty : Script ()
 testMetadataDefaultsEmpty = do
   oracle     <- allocateParty "Oracle"
   subscriber <- allocateParty "Subscriber"
-  now        <- getTime
-  feedCid <- submit oracle $ createCmd TestFeed with
-    oracle, subscriber, feedId = "eurc-usd", rate = 1.0432, at = now
-    meta = emptyMetadata
-  Some v <- queryInterfaceContractId subscriber
-    (toInterfaceContractId @PublishedDataPoint feedCid)
-  v.metadata === emptyMetadata
+  feedCid <- createFeed oracle subscriber emptyMetadata
+  Some pv <- queryInterfaceContractId subscriber
+    (toInterfaceContractId @DatapointProvider feedCid)
+  fmap (.metadata) pv.datapoint === Some emptyMetadata
 
-testNonStakeholderReadsViaDisclosedFetch : Script ()
-testNonStakeholderReadsViaDisclosedFetch = do
-  oracle <- allocateParty "Oracle"
+-- A stakeholder reads through the choice with an empty payload and receives
+-- exactly the data point the view carries.
+testStakeholderDecodesHeldDatapoint : Script ()
+testStakeholderDecodesHeldDatapoint = do
+  oracle     <- allocateParty "Oracle"
   subscriber <- allocateParty "Subscriber"
-  reader <- allocateParty "Reader"
-  now    <- getTime
-  feedCid <- submit oracle $ createCmd TestFeed with
-    oracle, subscriber, feedId = "eurc-usd", rate = 1.0432, at = now
-    meta = emptyMetadata
+  feedCid <- createFeed oracle subscriber emptyMetadata
+  v <- submit subscriber (decodeAs subscriber feedCid)
+  Some pv <- queryInterfaceContractId subscriber
+    (toInterfaceContractId @DatapointProvider feedCid)
+  Some v === pv.datapoint
+
+-- The read path the standard exists for: a reader that is no stakeholder
+-- obtains the contract by explicit disclosure and reads it by exercising the
+-- choice, which only the actor authorises. The contract is not archived by the
+-- read, so one contract serves every reader.
+testNonStakeholderDecodesViaDisclosure : Script ()
+testNonStakeholderDecodesViaDisclosure = do
+  oracle     <- allocateParty "Oracle"
+  subscriber <- allocateParty "Subscriber"
+  reader     <- allocateParty "Reader"
+  feedCid <- createFeed oracle subscriber emptyMetadata
   Some disc <- queryDisclosure oracle feedCid
-  v <- submit (actAs reader <> disclose disc) $
-    exerciseCmd (toInterfaceContractId @PublishedDataPoint feedCid)
-      PublishedDataPoint_Fetch with actor = reader
+  v <- submit (actAs reader <> disclose disc) (decodeAs reader feedCid)
   v.distributor === oracle
   TM.lookup "rate" v.values === Some (DVDecimal 1.0432)
   active <- queryContractId oracle feedCid
-  assertMsg "published contract must survive a fetch" (isSome active)
+  assertMsg "published contract must survive a read" (isSome active)
 
-testFetchWithoutDisclosureFails : Script ()
-testFetchWithoutDisclosureFails = do
-  oracle <- allocateParty "Oracle"
+testDecodeWithoutDisclosureFails : Script ()
+testDecodeWithoutDisclosureFails = do
+  oracle     <- allocateParty "Oracle"
   subscriber <- allocateParty "Subscriber"
-  reader <- allocateParty "Reader"
-  now    <- getTime
-  feedCid <- submit oracle $ createCmd TestFeed with
-    oracle, subscriber, feedId = "eurc-usd", rate = 1.0432, at = now
-    meta = emptyMetadata
-  submitFailsMatchingNoDisclosure reader
-    (exerciseCmd (toInterfaceContractId @PublishedDataPoint feedCid)
-       PublishedDataPoint_Fetch with actor = reader)
+  reader     <- allocateParty "Reader"
+  feedCid <- createFeed oracle subscriber emptyMetadata
+  submitFailsMatchingNoDisclosure reader (decodeAs reader feedCid)
     isContractNotFound "the reader cannot see an undisclosed publication"
 
--- The fetch self-authorizes the named actor and only that actor, so a submitter
--- cannot read on behalf of a party it cannot act as.
-testFetchAsAnotherActorFails : Script ()
-testFetchAsAnotherActorFails = do
-  oracle <- allocateParty "Oracle"
+-- The choice self-authorises the named actor and only that actor, so a
+-- submitter cannot read on behalf of a party it cannot act as, nor lend the
+-- distributor's code another party's authority.
+testDecodeAsAnotherActorFails : Script ()
+testDecodeAsAnotherActorFails = do
+  oracle     <- allocateParty "Oracle"
   subscriber <- allocateParty "Subscriber"
-  reader <- allocateParty "Reader"
-  now    <- getTime
-  feedCid <- submit oracle $ createCmd TestFeed with
-    oracle, subscriber, feedId = "eurc-usd", rate = 1.0432, at = now
-    meta = emptyMetadata
+  reader     <- allocateParty "Reader"
+  feedCid <- createFeed oracle subscriber emptyMetadata
   Some disc <- queryDisclosure oracle feedCid
-  submitFailsMatching reader disc
-    (exerciseCmd (toInterfaceContractId @PublishedDataPoint feedCid)
-       PublishedDataPoint_Fetch with actor = subscriber)
-    isAuthorizationFailure "the reader cannot fetch as another actor"
+  submitFailsMatching reader disc (decodeAs subscriber feedCid)
+    isAuthorizationFailure "the reader cannot decode as another actor"
+
+-- A contract holding its data point takes no payload: a non-empty one is
+-- refused rather than ignored, so a consumer that meant to reach a pull
+-- provider learns it reached a push one.
+testNonEmptyPayloadRefused : Script ()
+testNonEmptyPayloadRefused = do
+  oracle     <- allocateParty "Oracle"
+  subscriber <- allocateParty "Subscriber"
+  feedCid <- createFeed oracle subscriber emptyMetadata
+  submitFailsWithNoDisclosure subscriber
+    (exerciseCmd (toInterfaceContractId @DatapointProvider feedCid)
+      DatapointProvider_Decode with
+        encodedDatapoint = EncodedDatapoint with
+          encodedValues = TM.fromList [("rate", DVDecimal 2.0)]
+        extraArgs = noExtraArgs
+        actor = subscriber)
+    "push data point takes no encoded payload"
+
+-- Past its `expiresAt`, a held data point is refused even though its contract
+-- is still active.
+testExpiredDatapointRefused : Script ()
+testExpiredDatapointRefused = do
+  oracle     <- allocateParty "Oracle"
+  subscriber <- allocateParty "Subscriber"
+  now        <- getTime
+  feedCid <- submit oracle $ createCmd TestFeed with
+    oracle, subscriber, feedId = "eurc-usd", rate = 1.0432
+    at = addRelTime now (hours (-2)), expiresAt = addRelTime now (hours (-1))
+    meta = emptyMetadata
+  submitFailsWithNoDisclosure subscriber (decodeAs subscriber feedCid)
+    "data point expired"
+
+-- An implementation cannot name another party as the distributor: the
+-- interface's choice body refuses a `distributor` that does not sign the
+-- provider contract, whatever the implementation returns. The reader holds the
+-- contract by disclosure, the way a consumer handed a provider by its
+-- counterparty does.
+testDistributorNotSignatoryRefused : Script ()
+testDistributorNotSignatoryRefused = do
+  operator    <- allocateParty "Operator"
+  distributor <- allocateParty "Distributor"
+  subscriber  <- allocateParty "Subscriber"
+  reader      <- allocateParty "Reader"
+  cid <- submit operator $ createCmd ClaimingFeed with
+    operator, claimed = distributor, subscriber
+  Some disc <- queryDisclosure operator cid
+  submitFailsWith reader disc (decodeClaimingAs reader cid)
+    "distributor is not a signatory of the provider"
+
+-- The same implementation passes the check when the party it returns does sign
+-- the contract, so the check refuses impersonation and nothing else.
+testDistributorSignatoryAccepted : Script ()
+testDistributorSignatoryAccepted = do
+  operator   <- allocateParty "Operator"
+  subscriber <- allocateParty "Subscriber"
+  cid <- submit operator $ createCmd ClaimingFeed with
+    operator, claimed = operator, subscriber
+  v <- submit subscriber (decodeClaimingAs subscriber cid)
+  v.distributor === operator
+
+decodeClaimingAs : Party -> ContractId ClaimingFeed -> Commands DatapointView
+decodeClaimingAs actor cid =
+  exerciseCmd (toInterfaceContractId @DatapointProvider cid)
+    DatapointProvider_Decode with
+      encodedDatapoint = noEncodedDatapoint
+      extraArgs = noExtraArgs
+      actor
+
+-- A window ending before it begins is refused at creation.
+testExpiryBeforePublicationRefused : Script ()
+testExpiryBeforePublicationRefused = do
+  oracle     <- allocateParty "Oracle"
+  subscriber <- allocateParty "Subscriber"
+  now        <- getTime
+  expectFailure
+    (trySubmit oracle $ createCmd TestFeed with
+       oracle, subscriber, feedId = "eurc-usd", rate = 1.0432
+       at = now, expiresAt = addRelTime now (hours (-1))
+       meta = emptyMetadata)
+    isPreconditionFailure "a feed expiring before its publication time"

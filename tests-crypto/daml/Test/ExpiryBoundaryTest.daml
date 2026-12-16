@@ -1,0 +1,58 @@
+-- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | The expiry boundary in both delivery models, at the exact instant: a data
+-- point whose `expiresAt` is the current ledger time still reads, and one a
+-- millisecond earlier does not. The push and pull reference providers apply
+-- the same rule.
+--
+-- These scripts need ledger time to equal the script's clock at submission,
+-- which holds in-memory and not on a live ledger whose clock moves, so they
+-- live in this in-memory suite rather than in the live-capable `tests`.
+module Test.ExpiryBoundaryTest where
+
+import DA.Assert ((===))
+import DA.Time (addRelTime, hours, milliseconds)
+import Daml.Script
+
+import DataProducer.PriceOracle
+import DataStandard.DataPointV1
+
+import Test.Fixtures (noEncodedDatapoint, noExtraArgs, submitFailsWith)
+import Test.PullFixtures
+
+-- A held data point reads at its `expiresAt` and is refused just after it.
+testPushBoundaryInstantAccepted : Script ()
+testPushBoundaryInstantAccepted = do
+  oracle <- allocateParty "Oracle"
+  reader <- allocateParty "Reader"
+  now <- getTime
+  let publish expiresAt = submit oracle $ createCmd PublishedPrice with
+        oracle, assetPair = "BTC/USD", price = 65000.0
+        at = addRelTime now (hours (-1)), expiresAt
+      readAs cid = exerciseCmd (toInterfaceContractId @DatapointProvider cid)
+        DatapointProvider_Decode with
+          encodedDatapoint = noEncodedDatapoint
+          extraArgs = noExtraArgs
+          actor = reader
+  atBoundary <- publish now
+  Some disc <- queryDisclosure oracle atBoundary
+  v <- submit (actAs reader <> disclose disc) (readAs atBoundary)
+  v.expiresAt === now
+  justPast <- publish (addRelTime now (milliseconds (-1)))
+  Some pastDisc <- queryDisclosure oracle justPast
+  submitFailsWith reader pastDisc (readAs justPast) "data point expired"
+
+-- A signed payload reads at its `expiresAt` and is refused just after it.
+testPullBoundaryInstantAccepted : Script ()
+testPullBoundaryInstantAccepted = do
+  f <- setupPull
+  now <- getTime
+  let published = addRelTime now (hours (-1))
+  atBoundary <- signAndEncode f.keyPair.privateKey
+    (pricePayload published now "BTC/USD" 65000.0)
+  v <- submit (actAs f.consumer <> disclose f.disc) (decodeAs f.consumer f.providerCid atBoundary)
+  v.expiresAt === now
+  justPast <- signAndEncode f.keyPair.privateKey
+    (pricePayload published (addRelTime now (milliseconds (-1))) "BTC/USD" 65000.0)
+  submitFailsWith f.consumer f.disc (decodeAs f.consumer f.providerCid justPast) "payload expired"

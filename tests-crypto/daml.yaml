@@ -8,10 +8,11 @@ dependencies:
   - daml-script
 data-dependencies:
   - ../interfaces/canton-data-standard-types-v1/.daml/dist/canton-data-standard-types-v1-0.4.0.dar
-  - ../interfaces/canton-data-standard-distributor-key-v1/.daml/dist/canton-data-standard-distributor-key-v1-0.3.0.dar
+  - ../interfaces/canton-data-standard-datapoint-v1/.daml/dist/canton-data-standard-datapoint-v1-0.4.0.dar
   - ../interfaces/canton-data-standard-codecs/.daml/dist/canton-data-standard-codecs-0.4.0.dar
-  - ../examples/distributor-key-producer/.daml/dist/distributor-key-producer-example-0.4.0.dar
-  - ../examples/distributor-key-consumer/.daml/dist/distributor-key-consumer-example-0.4.0.dar
+  - ../examples/datapoint-producer/.daml/dist/datapoint-producer-example-0.4.0.dar
+  - ../examples/signed-datapoint-producer/.daml/dist/signed-datapoint-producer-example-0.4.0.dar
+  - ../examples/datapoint-consumer/.daml/dist/datapoint-consumer-example-0.4.0.dar
   - ../tests/.daml/dist/canton-data-standard-tests-0.4.0.dar
 build-options:
   - --ghc-option=-Wunused-binds

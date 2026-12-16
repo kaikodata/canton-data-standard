@@ -5,7 +5,7 @@
 --
 -- The standard defines no quote interface and no quote envelope: a quote is a
 -- data point whose payload carries three fields, so it travels the ordinary
--- `PublishedDataPoint` and `SignedDataPoint` paths and needs nothing of its
+-- `DatapointProvider` and `SignedDataPoint` paths and needs nothing of its
 -- own.
 --
 -- Because this is a utility package its types are not serializable: a `Quote`
@@ -25,10 +25,11 @@ module DataStandard.Codecs.Quote
 
 import qualified DA.TextMap as TM
 
-import DataStandard.TypesV1 (DataValue(..), SignedDataPoint(..), Values, VerifiedDataPoint)
+import DataStandard.Codecs.Envelope (SignedDataPoint(..), VerifiedDataPoint)
+import DataStandard.TypesV1 (DataValue(..), Values)
 
 -- | A single price for a named feed, observed at a market instant: the economic
--- content of a quote and no more. Provenance — who published it and when — is
+-- content of a quote and no more. Provenance, who published it and when, is
 -- carried by the data point that wraps it, so the same value is reusable
 -- wherever a quote appears.
 data Quote = Quote with
@@ -36,7 +37,7 @@ data Quote = Quote with
       -- ^ The price feed, for example "BTC/USD".
     price : Decimal
       -- ^ The quoted price, as an exact base-10 fixed-point number. It is a
-      -- reference price with no trade size attached — not a price executable
+      -- reference price with no trade size attached, not a price executable
       -- at any given size. On the push path the distributor documents how it
       -- is derived (a mid, a last trade, an index) in the publication's
       -- `metadata`. A signed payload carries no `metadata`, so the standard
@@ -120,9 +121,10 @@ valuesToQuote values = do
         _ -> wrongType key
 
 -- | The envelope a distributor signs to deliver a quote over the pull path: an
--- ordinary `SignedDataPoint` at the quote schema. `signingHash` gives the hash
--- a distributor signs over it and `verifyDataPoint` checks it, so the quote path
--- adds no codec id and no second envelope to implement off-ledger.
+-- ordinary `SignedDataPoint` at the quote schema.
+-- `DataStandard.Codecs.Envelope.signingHash` gives the hash a distributor signs
+-- over it and `DataStandard.Codecs.Verify.verifyDataPoint` checks it, so the
+-- quote path adds no codec id and no second envelope to implement off-ledger.
 signedQuote : Time -> Time -> Quote -> SignedDataPoint
 signedQuote publishedAt expiresAt q = SignedDataPoint with
   publishedAt

@@ -2,10 +2,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- | A reference producer for a price quote. There is no quote interface: a
--- quote is a `PublishedDataPoint` at the quote schema, so this module
--- implements the one interface the standard defines and lets
+-- quote is a data point at the quote schema, so this module implements the one
+-- interface the standard defines, `DatapointProvider`, and lets
 -- `DataStandard.Codecs.Quote` turn the typed value into the payload. A
--- distributor's whole obligation is still what this module does — implement the
+-- distributor's whole obligation is still what this module does: implement the
 -- interface on a template it signs.
 module QuoteProducer.PriceOracle where
 
@@ -15,35 +15,35 @@ import DataStandard.Codecs.Quote (Quote(..), quoteSchemaVersion, quoteToValues)
 import DataStandard.DataPointV1
 import DataStandard.TypesV1
 
--- | A published price quote for a single feed.
+-- | A published price quote for a single feed, held by the contract.
 --
 -- No observers, on purpose: a reader that is not a stakeholder obtains the
 -- contract by explicit disclosure and reads it through
--- `PublishedDataPoint_Fetch`, so publishing costs the same at any audience size.
+-- `DatapointProvider_Decode`, so publishing costs the same at any audience size.
 template PriceQuote
   with
     oracle      : Party
       -- ^ The distributor; signs and owns the publication.
     feedId      : Text
+      -- ^ The price feed, for example "BTC/USD".
     price       : Decimal
+      -- ^ The quoted price.
     priceTime   : Time
       -- ^ The market time the price is observed for.
     publishedAt : Time
       -- ^ When the quote was produced.
+    expiresAt   : Time
+      -- ^ The instant after which a read of this quote is refused; the boundary
+      -- instant itself is still accepted.
   where
     signatory oracle
+    ensure expiresAt >= publishedAt
 
-    interface instance PublishedDataPoint for PriceQuote where
-      view = PublishedDataPointView with
-        distributor   = oracle
-        publishedAt
-        schemaVersion = quoteSchemaVersion
-        values        = quoteToValues Quote with
-          feedId
-          price
-          priceTime
-        metadata      = Metadata with
-          values = TM.fromList [("exampleoracle.com/source", "reference-implementation")]
+    interface instance DatapointProvider for PriceQuote where
+      view = DatapointProviderView with
+        distributor = oracle
+        datapoint   = Some (quoteDatapoint this)
+      datapointProvider_decodeImpl _ arg = decodeHeld (quoteDatapoint this) arg
 
     -- | Publish a fresh quote by archiving this contract and creating its
     -- replacement, so a consumer holding the old contract id fails fast instead
@@ -51,8 +51,13 @@ template PriceQuote
     choice UpdateQuote : ContractId PriceQuote
       with
         newPrice       : Decimal
+          -- ^ The replacement price.
         newPriceTime   : Time
+          -- ^ The market time the replacement price is observed for.
         newPublishedAt : Time
+          -- ^ When the replacement was produced; later than the current one.
+        newExpiresAt   : Time
+          -- ^ The replacement's expiry, at or after `newPublishedAt`.
       controller oracle
       do
         assertMsg "publication time must increase" (newPublishedAt > publishedAt)
@@ -60,3 +65,29 @@ template PriceQuote
           price       = newPrice
           priceTime   = newPriceTime
           publishedAt = newPublishedAt
+          expiresAt   = newExpiresAt
+
+-- | The data point a `PriceQuote` holds: the quote at the quote schema.
+quoteDatapoint : PriceQuote -> DatapointView
+quoteDatapoint q = DatapointView with
+  distributor   = q.oracle
+  publishedAt   = q.publishedAt
+  expiresAt     = q.expiresAt
+  schemaVersion = quoteSchemaVersion
+  values        = quoteToValues Quote with
+    feedId    = q.feedId
+    price     = q.price
+    priceTime = q.priceTime
+  metadata      = Metadata with
+    values = TM.fromList [("exampleoracle.com/source", "reference-implementation")]
+
+-- | The decode of a contract holding its data point: it takes no encoded
+-- payload, and returns the data point it holds until ledger time passes the
+-- data point's `expiresAt`, the boundary instant included.
+decodeHeld : DatapointView -> DatapointProvider_Decode -> Update DatapointView
+decodeHeld dp arg = do
+  assertMsg "push data point takes no encoded payload"
+    (TM.null arg.encodedDatapoint.encodedValues)
+  now <- getTime
+  assertMsg "data point expired" (now <= dp.expiresAt)
+  pure dp

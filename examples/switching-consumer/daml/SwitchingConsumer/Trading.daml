@@ -5,7 +5,9 @@
 -- interface package and names no distributor's template, so switching
 -- distributor is re-pointing the trusted `(distributor, assetPair)` pair, which
 -- arrives as offer data. Nothing is recompiled: the two structurally different
--- distributors in this demonstration are read by the same compiled choices.
+-- distributors in this demonstration are read by the same compiled choices,
+-- which take each provider's `EncodedDatapoint` as a choice argument, so a
+-- distributor delivering by pull is read by them too.
 module SwitchingConsumer.Trading where
 
 import DataStandard.Codecs.Values (lookupField)
@@ -23,9 +25,12 @@ template DataPointSwitchOffer
       -- another party is all there is to switching distributor.
     assetPair           : Text
     quantity            : Decimal
-    dataCid             : ContractId PublishedDataPoint
-      -- ^ Any `PublishedDataPoint` publication, identified through the interface
-      -- rather than a concrete template.
+    dataCid             : ContractId DatapointProvider
+      -- ^ Any `DatapointProvider`, identified through the interface rather than
+      -- a concrete template. The seller chooses it and the buyer reads it with
+      -- its own authority, which keeps the demonstration short: a consumer
+      -- whose buyer holds assets lets the buyer choose the provider, or reads
+      -- as a party without assets (consumer guide, "What you trust").
   where
     signatory seller
     observer buyer
@@ -37,9 +42,16 @@ template DataPointSwitchOffer
     -- demonstration settle here without a Daml change. A production consumer
     -- would also bound the age of `publishedAt`.
     choice AcceptDataPointSwitch : ContractId DataPointSwitchSettlement
+      with
+        encodedDatapoint : EncodedDatapoint
+          -- ^ Empty for a provider holding its data point; the payload to
+          -- authenticate for a pull provider.
+        extraArgs : ExtraArgs
+          -- ^ Passed through to the provider unchanged.
       controller buyer
       do
-        v <- exercise dataCid PublishedDataPoint_Fetch with actor = buyer
+        v <- exercise dataCid DatapointProvider_Decode with
+          encodedDatapoint, extraArgs, actor = buyer
         assertMsg "untrusted distributor" (v.distributor == expectedDistributor)
         publishedPair <- required "assetPair" (lookupField "assetPair" v.values)
         assertMsg "asset pair mismatch" (publishedPair == assetPair)
@@ -50,6 +62,7 @@ template DataPointSwitchOffer
           distributor = v.distributor
           priceAt     = v.publishedAt
 
+    -- | Withdraw the offer before the buyer accepts it.
     choice CancelDataPointSwitchOffer : ()
       controller seller
       do pure ()
@@ -68,8 +81,12 @@ template CrossCheckOffer
     tolerance            : Decimal
       -- ^ The largest price difference between the two distributors the buyer
       -- will still settle on.
-    dataCidA             : ContractId PublishedDataPoint
-    dataCidB             : ContractId PublishedDataPoint
+    dataCidA             : ContractId DatapointProvider
+      -- ^ Distributor A's provider. As with `DataPointSwitchOffer`, the seller
+      -- chooses both providers and the buyer reads them with its own
+      -- authority.
+    dataCidB             : ContractId DatapointProvider
+      -- ^ Distributor B's provider.
   where
     signatory seller
     observer buyer
@@ -78,10 +95,21 @@ template CrossCheckOffer
     -- Each publication is gated against its own expected distributor and the
     -- shared feed; the standard authenticates each distributor independently.
     choice AcceptCrossCheck : ContractId CrossCheckSettlement
+      with
+        encodedDatapointA : EncodedDatapoint
+          -- ^ What to hand distributor A's provider.
+        extraArgsA : ExtraArgs
+          -- ^ Passed through to distributor A's provider unchanged.
+        encodedDatapointB : EncodedDatapoint
+          -- ^ What to hand distributor B's provider.
+        extraArgsB : ExtraArgs
+          -- ^ Passed through to distributor B's provider unchanged.
       controller buyer
       do
-        vA <- exercise dataCidA PublishedDataPoint_Fetch with actor = buyer
-        vB <- exercise dataCidB PublishedDataPoint_Fetch with actor = buyer
+        vA <- exercise dataCidA DatapointProvider_Decode with
+          encodedDatapoint = encodedDatapointA, extraArgs = extraArgsA, actor = buyer
+        vB <- exercise dataCidB DatapointProvider_Decode with
+          encodedDatapoint = encodedDatapointB, extraArgs = extraArgsB, actor = buyer
         assertMsg "untrusted distributor" (vA.distributor == expectedDistributorA)
         assertMsg "untrusted distributor" (vB.distributor == expectedDistributorB)
         pairA <- required "assetPair" (lookupField "assetPair" vA.values)
@@ -102,6 +130,7 @@ template CrossCheckOffer
           publishedAtA = vA.publishedAt
           publishedAtB = vB.publishedAt
 
+    -- | Withdraw the offer before the buyer accepts it.
     choice CancelCrossCheckOffer : ()
       controller seller
       do pure ()

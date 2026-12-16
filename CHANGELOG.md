@@ -9,6 +9,63 @@ previous version, and so its identity.
 
 ### Added
 
+- `canton-data-standard-datapoint-v1` — **the standard is now one interface,
+  `DatapointProvider`, with one non-consuming read choice,
+  `DatapointProvider_Decode`**, for pushed and pulled data alike. The choice
+  takes `encodedDatapoint : EncodedDatapoint`, `extraArgs : ExtraArgs` and
+  `actor`, and returns a `DatapointView`. Its body calls the interface method
+  `datapointProvider_decodeImpl`, so each distributor's own implementation
+  runs. For a pushed data point the `EncodedDatapoint` is empty and the choice
+  returns the data point the contract holds. For a pulled one it carries the
+  payload and its proof of origin in the distributor's own encoding: the
+  implementation authenticates it and returns the view, or fails. A consumer
+  references a data point as `(ContractId DatapointProvider, EncodedDatapoint)`
+  in both models, reads both with the same choice, and depends on
+  `types-v1` and `datapoint-v1` only.
+- `DatapointProvider_Decode` refuses a returned `distributor` that is not a
+  signatory of the provider contract (`"distributor is not a signatory of the
+  provider"`). The check sits in the interface's choice body, where no
+  implementation can skip it, so a provider cannot publish under another
+  distributor's name. A provider signed by its distributor is unaffected.
+- `SECURITY.md` lists the known risks of the design: the reader's authority
+  lent to a provider its counterparty chose, a counterparty choosing the data
+  point that suits it, and two limits of the reference pull provider.
+- `DatapointView.expiresAt : Time`, mandatory in both delivery models. A pushed
+  data point had no expiry before. An implementation fails the read once ledger
+  time is past it (the boundary instant is still served), and a distributor
+  archives an expired publication instead of leaving it on the ledger.
+- `extraArgs : ExtraArgs` on the read choice, a `context` (`ChoiceContext`) and
+  a `meta` (`Metadata`) modelled on the token standard's, built on the
+  standard's own `DataValue`. It lets an implementation take further inputs
+  without the interface changing. The reference implementations read nothing
+  from it.
+- `canton-data-standard-types-v1` — `DataValue` gains `DVContractId`, a
+  contract id of any template, carried at the marker interface `DataContract`
+  (`DataContractId`), the token standard's `AV_ContractId` and `AnyContract`
+  under this standard's names. A choice context can now hand an implementation
+  a contract to read, such as the entitlement a pull read is gated on, which
+  `types-v1` being never upgraded would otherwise rule out until a `-v2`.
+  Every `AnyValue` now converts to a `DataValue`. `DataStandard.Codecs.Values`
+  has `ToDataValue`/`FromDataValue` instances for `ContractId t`, through
+  `coerceContractId`, and `lookupFieldEither` names the type `ContractId`.
+- `canton-data-standard-codecs` — the structural hash refuses a `DVContractId`
+  (`"a contract id has no structural hash: a signed payload cannot carry
+  one"`, `contractIdHasNoHash`): inside a transaction a contract id renders as
+  `"<contract-id>"`, so any hash of it would cover every contract id alike. A
+  signed payload never carries one; a pull provider refuses it before checking
+  the signature.
+- `DatapointProviderView`, the interface view: `distributor`, and
+  `datapoint : Optional DatapointView`, which is `Some` for a contract that
+  holds its data point, so a query store or an interface-filtered stream still
+  reads pushed data from the view, and `None` for a pull provider.
+- `canton-data-standard-codecs` — `DataStandard.Codecs.Encoded`:
+  `encodeSignedDataPoint` and `decodeSignedDataPoint`, the encoding of a signed
+  payload and its signature as an `EncodedDatapoint`'s values (`publishedAt`,
+  `expiresAt`, `schemaVersion`, `values`, `signature`). The decode is strict.
+- `examples/signed-datapoint-producer`, the reference pull implementation: a
+  `SignedDatapointProvider` template that holds a public key and verifies
+  through the codecs library under `v3-datapoint-hash`. It replaces
+  `examples/distributor-key-producer`.
 - `canton-data-standard-codecs` — codec id `v3-datapoint-hash`
   (`v3DataPointHashCodecId`): a distributor signs the envelope's root hash
   under a variant tagged with the codec id,
@@ -38,10 +95,53 @@ previous version, and so its identity.
 
 ### Changed
 
+- **Breaking:** `PublishedDataPoint`, `PublishedDataPointView` and
+  `PublishedDataPoint_Fetch` are replaced by `DatapointProvider`,
+  `DatapointView` and `DatapointProvider_Decode`, in the same package and
+  module (`canton-data-standard-datapoint-v1`, `DataStandard.DataPointV1`). A
+  producer implements `datapointProvider_decodeImpl` and gives every data
+  point an `expiresAt`; a consumer exercises `DatapointProvider_Decode` with an
+  empty `EncodedDatapoint` where it exercised `PublishedDataPoint_Fetch`. The
+  read choice now runs the distributor's code with the reader's authority: a
+  consumer trusts a distributor's package as it trusts the distributor.
+- **Breaking:** verification moves from the consumer to the distributor. A
+  consumer of pulled data no longer reads a key and calls `verifyDataPoint` in
+  its own choice: it passes the payload to `DatapointProvider_Decode` and the
+  distributor's implementation verifies it. A verification fix therefore ships
+  by the distributor upgrading its package, and consumers do not rebuild.
+- **Breaking:** the hash logic is no longer part of the standard. The signature
+  scheme, the hash, the wire encoding and the codec ids are internal to each
+  distributor, and the interface packages name none of them.
+  `canton-data-standard-codecs` stays in the repository as a library
+  distributors may share, and the reference pull provider uses it, but nothing
+  in it is normative: its golden vectors pin the library, not the standard.
+  The hashes themselves are unchanged, so every golden vector and every
+  external-signer fixture still holds.
+- **Breaking:** `SignedDataPoint` and `VerifiedDataPoint` move from
+  `canton-data-standard-types-v1` to `canton-data-standard-codecs`, module
+  `DataStandard.Codecs.Envelope`. They are library types now, and so no longer
+  serializable: a template stores an `EncodedDatapoint` instead.
+  `VerifiedDataPoint` gains `expiresAt`. The types package holds `DataValue`,
+  `Values`, `InstrumentId` and `Metadata` only.
+- **Breaking:** `canton-data-standard-codecs` — `verifyDataPoint` takes the
+  distributor, the public key and the codec id directly
+  (`verifyDataPoint distributor publicKey payloadCodec now payload signature`),
+  which is what `verifyDataPointWith` did. `verifyDataPointWith` and the
+  `DistributorKeyView` form are removed, and with the view the `signMethod` and
+  `hashMethod` checks and their `"unsupported sign method"` and `"unsupported
+  hash method"` messages. Failures are checked in the order `"unsupported
+  payload codec"`, `"published after expiry"`, `"payload expired"`, `"invalid
+  signature"`. The package no longer depends on an interface package.
+- `examples/datapoint-consumer` is the one reference consumer for both models:
+  its `AcceptTrade` choice takes the provider's contract id, the
+  `EncodedDatapoint` and the `extraArgs` as arguments, settles off a pushed
+  price and off a signed one, and the package depends on the two interface
+  DARs only. `examples/distributor-key-consumer` is removed. The other
+  examples and the test fixtures implement or read `DatapointProvider`.
 - **Breaking:** `canton-data-standard-utils-v1` is renamed
   `canton-data-standard-types-v1`, and its module `DataStandard.Utils`
   `DataStandard.TypesV1`. The package is now never smart-contract-upgraded,
-  like the interface packages: `PublishedDataPoint`'s view is built from its
+  like the interface packages: the interface's views are built from its
   types, so a new version of it is a new version of that interface anyway, and
   a breaking change to it is a new `-v2` package. Its `daml.yaml` loses the
   `upgrades:` baseline, and `make upgrade-check`, which checked only this
@@ -86,60 +186,33 @@ previous version, and so its identity.
   that publishes a key fails to compile until it names the codec its signer
   implements: a signer that signs the bare root keeps `v2DataPointHashCodecId`,
   and moves to `v3DataPointHashCodecId` only together with its signer.
-- `canton-data-standard-codecs` — `verifyDataPoint` verifies both codec ids
-  during the transition, chosen by the key's `payloadCodec`: a
-  `v2-datapoint-hash` key still verifies its bare-root signatures, and a
-  signature over the bare root fails under a `v3-datapoint-hash` key
-  (`"invalid signature"`). Any other codec is still `"unsupported payload
-  codec"`. Domain separation therefore holds only for keys a distributor
-  publishes under v3: a consumer that requires it checks
-  `kv.payloadCodec == v3DataPointHashCodecId` before verifying, or pins the
-  codec through `verifyDataPointWith`.
-- `canton-data-standard-codecs` — **breaking:** `verifyDataPoint` checks the
-  key's declared scheme under both codec ids: `signMethod` must be
-  `"secp256k1"` and `hashMethod` `"SHA-256"`, compared exactly, the values
-  `DistributorKeyView` documents. A key declaring any other scheme, including
-  another spelling of the same one (`"SHA256"`, `"sha-256"`, `"SECP256K1"`),
-  fails with the new messages `"unsupported sign method"` or `"unsupported
-  hash method"`, instead of being checked as secp256k1 over SHA-256 anyway. A
-  key that verified under 0.3.0 with such a spelling fails under 0.4.0 until
-  its distributor republishes it with the exact values. Failures are now checked in the
-  order `"unsupported payload codec"`, `"unsupported sign method"`,
-  `"unsupported hash method"`, `"published after expiry"`, `"payload
-  expired"`, `"invalid signature"`. Keys that already publish these two values,
-  as the examples and Kaiko's products do, verify as before.
-  `verifyDataPointWith` takes no key view and checks no scheme.
-- `canton-data-standard-codecs` — **breaking:** `verifyDataPointWith` takes the
-  key's codec id after the public key, since a caller that pins the key also
-  pins what it signs, and checks it first (`"unsupported payload codec"`).
+- `canton-data-standard-codecs` — `verifyDataPoint` verifies both codec ids,
+  chosen by the codec id its caller passes: under `v2-datapoint-hash` it checks
+  a signature over the bare root, and a signature over the bare root fails
+  under `v3-datapoint-hash` (`"invalid signature"`). Any other codec is
+  `"unsupported payload codec"`. Domain separation therefore holds for an
+  implementation that pins v3, as the reference pull provider does.
 - `VerifiedDataPoint.canonicalHash` stays the payload's structural root hash
   under both codecs, so it is the same join key for the same payload whichever
-  codec signed it. It does not name the codec: evidence kept for re-verifying
-  later stores the key's `payloadCodec` beside the
-  `canonicalHash`/`signature`/`publicKey` triple, as
-  `examples/distributor-key-consumer`'s `SignedQuoteTradeSettlement` now does.
-- `canton-data-standard-codecs` and `canton-data-standard-datapoint-v1` move
-  to 0.4.0, with the examples and tests, and `canton-data-standard-types-v1`
-  starts at 0.4.0 on the same version line. It replaces `utils-v1` 0.3.0
-  rather than upgrading it: a participant vets it as a new package name.
-- `canton-data-standard-datapoint-v1` 0.4.0 is rebuilt against types-v1 0.4.0.
-  Its source changes only in the import of `DataStandard.TypesV1`, but
-  `PublishedDataPoint` gets a new package id, and
-  an interface's package id is its identity. Interfaces never upgrade, so the
-  0.3.0 and 0.4.0 `PublishedDataPoint` are two interfaces that share a name. A
-  consumer on 0.4.0 cannot fetch a data point published through 0.3.0, nor the
-  reverse: **producers and consumers must move to 0.4.0 together**, as they did
-  for 0.3.0. A producer moves by publishing a template that implements the
-  0.4.0 interface. Smart-contract upgrading never removes an
-  `interface instance`, so an upgrade of a template implementing 0.3.0 cannot
+  codec signed it. `DataStandard.Codecs.Envelope.signingHashOfRoot` gives the
+  hash a signature covers from it and the codec id.
+- Every package is at 0.4.0, the examples and tests included.
+  `canton-data-standard-types-v1` starts at 0.4.0 on the same version line. It
+  replaces `utils-v1` 0.3.0 without upgrading it: a participant vets it as a
+  new package name.
+- `canton-data-standard-datapoint-v1` 0.4.0 defines a different interface from
+  0.3.0 under the same package name. Interfaces never upgrade, and an
+  interface's package id is its identity, so a consumer on 0.4.0 cannot read a
+  data point published through 0.3.0, nor the reverse: **producers and
+  consumers must move to 0.4.0 together**, as they did for 0.3.0. A producer
+  moves by publishing a template that implements `DatapointProvider`.
+  Smart-contract upgrading never removes an `interface instance`, so an
+  upgrade of a template implementing the 0.3.0 `PublishedDataPoint` cannot
   swap that instance for a 0.4.0 one: the 0.4.0 implementation goes in a new
   package name, or in an upgrade that keeps both instances. A participant that
-  already has `datapoint-v1` 0.3.0 refuses the 0.4.0 DAR: `dpm upgrade-check
-  --participant` fails with `NOT_VALID_UPGRADE_PACKAGE`, because
-  `PublishedDataPointView`'s fields now take their types from `types-v1`
-  instead of `utils-v1`, a different package name. This is a breaking
-  interface change taken as a version bump rather than a `-v2` package because
-  the standard is still pre-release.
+  already has `datapoint-v1` 0.3.0 refuses the 0.4.0 DAR as an upgrade of it.
+  This is a breaking interface change taken as a version bump instead of a
+  `-v2` package because the standard is still pre-release.
 - `dars/` holds the 0.4.0 DARs only. Contracts published under 0.3.0 are read
   with the 0.3.0 DARs, attached to the
   [v0.3.0 release](https://github.com/kaikodata/canton-data-standard/releases/tag/v0.3.0),
@@ -149,29 +222,30 @@ previous version, and so its identity.
   defines its own classes: an instance written against codecs 0.4.0 is not an
   instance of another version's class. Every package in one build takes the
   same codecs version.
-- `canton-data-standard-distributor-key-v1` keeps its 0.3.0 identity: its
-  source changes only in a doc comment, whose `payloadCodec` example now reads
-  `"v3-datapoint-hash"` instead of the nonexistent `"v2-quote-hash"`. The edit
-  swaps one comment line for one, so no source location moves and the package
-  id stays `6fffac23…`; adding or removing a line would change it. The
-  committed 0.3.0 DAR is rebuilt so its embedded source carries the corrected
-  comment. The package does not depend on the types package either, so
-  `DistributorKey` contracts built on 0.3.0 stay readable by consumers
-  depending on codecs 0.4.0. The one exception is a producer whose `DistributorKey` spells
-  `signMethod` or `hashMethod` other than `"secp256k1"` and `"SHA-256"`: it
-  republishes the key before its consumers move to codecs 0.4.0.
+
+### Removed
+
+- `canton-data-standard-distributor-key-v1`, with the `DistributorKey`
+  interface, `DistributorKeyView` and `DistributorKey_Fetch`. A distributor's
+  key is internal to its `DatapointProvider` implementation and no longer
+  published through the standard. `DistributorKey` contracts built on 0.3.0
+  stay readable with the 0.3.0 DARs.
+- From the standard's normative content: the signed envelope, the codec ids
+  `v2-datapoint-hash` and `v3-datapoint-hash`, `verifyDataPoint` and the golden
+  vectors. They remain in `canton-data-standard-codecs` and its tests as a
+  shared library.
+- `examples/distributor-key-producer` and `examples/distributor-key-consumer`,
+  replaced by `examples/signed-datapoint-producer` and the single
+  `examples/datapoint-consumer`.
 
 ### Deprecated
 
 - `canton-data-standard-codecs` — `v2-datapoint-hash` is deprecated.
-  `verifyDataPoint` and `verifyDataPointWith` accept it through 0.4.x and
-  refuse it from 0.5.0 (`"unsupported payload codec"`). `signingHashOfRoot`
-  keeps answering for it after that, so evidence signed under v2 stays
-  re-verifiable. Removing it from verification protects only consumers built
-  on 0.5.0: a consumer built on any earlier release accepts bare-root
-  signatures for as long as a v2 key is trusted. Distributors should therefore
-  publish a fresh key under `v3-datapoint-hash` and archive their v2 keys
-  without waiting for 0.5.0.
+  `verifyDataPoint` accepts it through 0.4.x and refuses it from 0.5.0
+  (`"unsupported payload codec"`). `signingHashOfRoot` keeps answering for it
+  after that, so evidence signed under v2 stays re-verifiable. An
+  implementation that still signs under v2 moves its signer and its provider
+  to `v3-datapoint-hash` together, as a key rotation.
 
 ## [0.3.0] — 2026-11-05
 
