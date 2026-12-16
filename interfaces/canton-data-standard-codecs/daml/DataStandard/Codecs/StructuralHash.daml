@@ -7,7 +7,8 @@
 -- The combinators are the `Splice.Amulet.CryptoHash` scheme, ported unchanged.
 -- On top of them this module adds what the standard needs and upstream does not
 -- define: a type-tagged `DataValue` instance, plus `Bool`, `Time`, `Date`,
--- `RelTime`, `TextMap` and `InstrumentId` instances.
+-- `RelTime`, `TextMap` and `InstrumentId` instances. The `DataValue` instance
+-- is total except for `DVContractId`, which has no hash and fails.
 --
 -- The scheme in full: `hash(text)` is the lowercase-hex SHA-256 of the text's
 -- UTF-8 bytes; a list hashes as `sha256("N|h1|...|hN")`; a variant hashes as
@@ -33,6 +34,7 @@ module DataStandard.Codecs.StructuralHash
   , epoch
   , timeToMillis
   , dateToDays
+  , contractIdHasNoHash
   ) where
 
 import DA.Date (Month(Jan), date, subDate)
@@ -219,3 +221,13 @@ instance Hashable DataValue where
   -- absent key.
   hash DVNull        = hashVariant "null"    []
   hash (DVRelTime r) = hashVariant "relTime" [hash r]
+  -- A contract id has no text form inside a transaction (`show` renders every
+  -- one as "<contract-id>"), so any rendering would hash every contract id
+  -- alike and a signature would cover none of them. It has no hash instead:
+  -- hashing a value that holds one fails, so a signed payload never carries
+  -- one. A contract id belongs in a choice context, which is never signed.
+  hash (DVContractId _) = error contractIdHasNoHash
+
+-- | The failure message of hashing a `DVContractId`.
+contractIdHasNoHash : Text
+contractIdHasNoHash = "a contract id has no structural hash: a signed payload cannot carry one"

@@ -21,7 +21,8 @@ import DataStandard.Codecs.Quote
   ( Quote(..), quoteSchemaVersion, quoteToValues, signedQuote, valuesToQuote
   , verifiedQuote )
 import DataStandard.Codecs.StructuralHash (epoch)
-import DataStandard.TypesV1 (DataValue(..), Values, VerifiedDataPoint(..))
+import DataStandard.Codecs.Envelope (VerifiedDataPoint(..))
+import DataStandard.TypesV1 (DataValue(..), Values)
 
 sampleQuote : Quote
 sampleQuote = Quote with
@@ -96,7 +97,7 @@ testSignedQuoteIsADataPoint = do
   payload.values === quoteToValues sampleQuote
 
 -- | The consuming-side helper decodes an authenticated payload back to a quote,
--- and refuses one published under any other schema — so a verified payload that
+-- and refuses one published under any other schema, so a verified payload that
 -- is not a quote cannot be read as one.
 testVerifiedQuoteChecksSchema : Script ()
 testVerifiedQuoteChecksSchema = do
@@ -104,6 +105,7 @@ testVerifiedQuoteChecksSchema = do
   let verified = VerifiedDataPoint with
         distributor
         publishedAt = sampleQuote.priceTime
+        expiresAt = sampleQuote.priceTime
         schemaVersion = quoteSchemaVersion
         values = quoteToValues sampleQuote
         canonicalHash = "00"

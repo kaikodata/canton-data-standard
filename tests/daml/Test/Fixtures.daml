@@ -1,13 +1,29 @@
 -- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
--- | Shared assertion helpers for the test suite. The interface implementations
--- the scripts exercise live in `Test.Templates`, in a package that does not
--- depend on `daml-script`; see that module for why.
+-- | Shared assertion helpers and choice arguments for the test suite. The
+-- interface implementations the scripts exercise live in `Test.Templates`, in
+-- a package that does not depend on `daml-script`; see that module for why.
 module Test.Fixtures where
 
 import qualified DA.Text as T
+import qualified DA.TextMap as TM
 import Daml.Script
+
+import DataStandard.DataPointV1 (ChoiceContext(..), EncodedDatapoint(..), ExtraArgs(..))
+import DataStandard.TypesV1 (Metadata(..))
+
+-- | The `EncodedDatapoint` a consumer hands a provider that holds its data
+-- point: no payload.
+noEncodedDatapoint : EncodedDatapoint
+noEncodedDatapoint = EncodedDatapoint with encodedValues = TM.empty
+
+-- | `ExtraArgs` with an empty choice context and no metadata, which is all the
+-- reference providers need.
+noExtraArgs : ExtraArgs
+noExtraArgs = ExtraArgs with
+  context = ChoiceContext with values = TM.empty
+  meta = Metadata with values = TM.empty
 
 -- | Expect the submission to abort with a message containing `needle`.
 -- Asserting the specific message proves the scenario fails for the intended
@@ -69,3 +85,12 @@ isAuthorizationFailure _ = False
 isContractNotFound : SubmitError -> Bool
 isContractNotFound ContractNotFound{} = True
 isContractNotFound _ = False
+
+-- | A create was refused by its template's `ensure` clause. The in-memory
+-- ledger reports it as a failure status whose error id names the
+-- `PreconditionFailed` exception; the dedicated constructor is matched too.
+isPreconditionFailure : SubmitError -> Bool
+isPreconditionFailure TemplatePreconditionViolated = True
+isPreconditionFailure (FailureStatusError status) =
+  "PreconditionFailed" `T.isInfixOf` status.errorId
+isPreconditionFailure _ = False

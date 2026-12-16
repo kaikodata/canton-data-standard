@@ -1,0 +1,101 @@
+-- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | Tests for a contract id passed in `extraArgs.context` as a `DVContractId`:
+-- a provider shared by every reader gates each read on an entitlement the
+-- reader hands over, which the implementation fetches at its own template.
+module Test.ChoiceContextTest where
+
+import DA.Assert ((===))
+import qualified DA.TextMap as TM
+import DA.Time (addRelTime, hours)
+import Daml.Script
+
+import DataStandard.Codecs.Values (toDataValue)
+import DataStandard.DataPointV1
+import DataStandard.TypesV1 (DataValue(..), Metadata(..))
+import Test.Fixtures
+import Test.Templates
+
+-- | A `GatedFeed` from `oracle`, live for the next hour, and the disclosure a
+-- reader attaches to read it.
+createGatedFeed : Party -> Script (ContractId GatedFeed, Disclosure)
+createGatedFeed oracle = do
+  now <- getTime
+  cid <- submit oracle $ createCmd GatedFeed with
+    oracle, at = now, expiresAt = addRelTime now (hours 1)
+  Some disc <- queryDisclosure oracle cid
+  pure (cid, disc)
+
+-- | `ExtraArgs` whose choice context carries `context`.
+withContext : [(Text, DataValue)] -> ExtraArgs
+withContext context = ExtraArgs with
+  context = ChoiceContext with values = TM.fromList context
+  meta = Metadata with values = TM.empty
+
+decodeGated : Party -> ContractId GatedFeed -> ExtraArgs -> Commands DatapointView
+decodeGated actor feedCid extraArgs =
+  exerciseCmd (toInterfaceContractId @DatapointProvider feedCid)
+    DatapointProvider_Decode with
+      encodedDatapoint = noEncodedDatapoint
+      extraArgs
+      actor
+
+-- A reader holding an entitlement passes its contract id in the context, and
+-- the implementation fetches it and serves the data point.
+testEntitledReaderIsServed : Script ()
+testEntitledReaderIsServed = do
+  oracle <- allocateParty "Oracle"
+  reader <- allocateParty "Reader"
+  (feedCid, disc) <- createGatedFeed oracle
+  entitlementCid <- submit oracle $ createCmd Entitlement with
+    distributor = oracle, subscriber = reader
+  v <- submit (actAs reader <> disclose disc)
+    (decodeGated reader feedCid (withContext [("entitlement", toDataValue entitlementCid)]))
+  v.distributor === oracle
+  TM.lookup "rate" v.values === Some (DVDecimal 1.0432)
+
+-- Without a contract id in the context, the read is refused.
+testReaderWithoutEntitlementRefused : Script ()
+testReaderWithoutEntitlementRefused = do
+  oracle <- allocateParty "Oracle"
+  reader <- allocateParty "Reader"
+  (feedCid, disc) <- createGatedFeed oracle
+  submitFailsWith reader disc (decodeGated reader feedCid (withContext []))
+    "no entitlement in the choice context"
+
+-- Another subscriber's entitlement, even disclosed to the reader, is not the
+-- reader's: holding a contract id is not holding the right it records.
+testAnotherSubscribersEntitlementRefused : Script ()
+testAnotherSubscribersEntitlementRefused = do
+  oracle <- allocateParty "Oracle"
+  reader <- allocateParty "Reader"
+  other  <- allocateParty "Other"
+  (feedCid, disc) <- createGatedFeed oracle
+  entitlementCid <- submit oracle $ createCmd Entitlement with
+    distributor = oracle, subscriber = other
+  Some entitlementDisc <- queryDisclosure oracle entitlementCid
+  expectAbort
+    (trySubmit (actAs reader <> discloseMany [disc, entitlementDisc])
+      (decodeGated reader feedCid (withContext [("entitlement", toDataValue entitlementCid)])))
+    "entitlement is not the reader's"
+
+-- A contract id carries no template, so the reader can pass a contract of
+-- another one. The implementation's `fetch` at its own template refuses it.
+testContractOfAnotherTemplateRefused : Script ()
+testContractOfAnotherTemplateRefused = do
+  oracle <- allocateParty "Oracle"
+  reader <- allocateParty "Reader"
+  (feedCid, disc) <- createGatedFeed oracle
+  now <- getTime
+  impostorCid <- submit oracle $ createCmd TestFeed with
+    oracle, subscriber = reader, feedId = "eurc-usd", rate = 1.0432, at = now
+    expiresAt = addRelTime now (hours 1)
+    meta = Metadata with values = TM.empty
+  submitFailsMatching reader disc
+    (decodeGated reader feedCid (withContext [("entitlement", toDataValue impostorCid)]))
+    isWronglyTypedContract "a contract of another template refused at the fetch"
+
+isWronglyTypedContract : SubmitError -> Bool
+isWronglyTypedContract WronglyTypedContract{} = True
+isWronglyTypedContract _ = False

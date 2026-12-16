@@ -7,7 +7,6 @@ dependencies:
   - daml-stdlib
 data-dependencies:
   - ../canton-data-standard-types-v1/.daml/dist/canton-data-standard-types-v1-0.4.0.dar
-  - ../canton-data-standard-distributor-key-v1/.daml/dist/canton-data-standard-distributor-key-v1-0.3.0.dar
 build-options:
   - --ghc-option=-Wunused-binds
   - --ghc-option=-Wunused-matches

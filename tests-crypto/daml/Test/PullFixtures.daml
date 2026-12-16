@@ -1,0 +1,90 @@
+-- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | Shared setup for the pull-path scripts: a distributor with a real
+-- keypair and a published `SignedDatapointProvider`, the off-ledger signer's
+-- two steps (sign the payload's signing hash, encode payload and signature
+-- into an `EncodedDatapoint`), and the read a consumer submits.
+module Test.PullFixtures where
+
+import DA.Optional (fromSome)
+import qualified DA.TextMap as TM
+import DA.Time (addRelTime, hours, minutes)
+import Daml.Script
+
+import DataStandard.Codecs.Encoded (encodeSignedDataPoint)
+import DataStandard.Codecs.Envelope (SignedDataPoint(..), signingHash, v3DataPointHashCodecId)
+import DataStandard.DataPointV1
+import DataStandard.TypesV1 (DataValue(..), Values)
+import SignedDatapointProducer.Provider
+
+import Test.Fixtures (noExtraArgs)
+
+-- | A distributor with a real keypair and a provider holding its public key,
+-- a consumer that is no stakeholder of it, and the disclosure that consumer
+-- reads through.
+data PullFixture = PullFixture with
+    distributor : Party
+    consumer : Party
+    keyPair : Secp256k1KeyPair
+    providerTpl : ContractId SignedDatapointProvider
+    providerCid : ContractId DatapointProvider
+    disc : Disclosure
+
+setupPull : Script PullFixture
+setupPull = do
+  distributor <- allocateParty "Distributor"
+  consumer <- allocateParty "Consumer"
+  keyPair <- secp256k1generatekeypair
+  providerTpl <- submit distributor $ createCmd SignedDatapointProvider with
+    distributor
+    publicKey = keyPair.publicKey
+  Some disc <- queryDisclosure distributor providerTpl
+  pure PullFixture with
+    distributor, consumer, keyPair, providerTpl, disc
+    providerCid = toInterfaceContractId @DatapointProvider providerTpl
+
+-- | The reference schema both reference producers publish: "1.0.0", an
+-- `assetPair` text field and a `price` decimal field.
+priceValues : Text -> Decimal -> Values
+priceValues assetPair price = TM.fromList
+  [ ("assetPair", DVText assetPair)
+  , ("price", DVDecimal price)
+  ]
+
+-- | A price payload under the reference schema, with the given window.
+pricePayload : Time -> Time -> Text -> Decimal -> SignedDataPoint
+pricePayload publishedAt expiresAt assetPair price = SignedDataPoint with
+  publishedAt
+  expiresAt
+  schemaVersion = "1.0.0"
+  values = priceValues assetPair price
+
+-- | BTC/USD at 65000, published a minute ago and live for the next hour.
+livePayload : Time -> SignedDataPoint
+livePayload now =
+  pricePayload (addRelTime now (minutes (-1))) (addRelTime now (hours 1)) "BTC/USD" 65000.0
+
+-- | Sign a payload as the reference distributor's off-ledger signer does:
+-- ECDSA over its `v3-datapoint-hash` signing hash.
+signV3 : Text -> SignedDataPoint -> Script Text
+signV3 privateKey payload =
+  secp256k1sign privateKey (fromSome (signingHash v3DataPointHashCodecId payload)).value
+
+-- | What the consumer's backend hands the provider: payload and signature in
+-- the reference distributor's encoding.
+encoded : SignedDataPoint -> Text -> EncodedDatapoint
+encoded payload signature =
+  EncodedDatapoint with encodedValues = encodeSignedDataPoint payload signature
+
+-- | Sign and encode in one step.
+signAndEncode : Text -> SignedDataPoint -> Script EncodedDatapoint
+signAndEncode privateKey payload = encoded payload <$> signV3 privateKey payload
+
+-- | A read of the provider as `actor`.
+decodeAs : Party -> ContractId DatapointProvider -> EncodedDatapoint -> Commands DatapointView
+decodeAs actor providerCid encodedDatapoint =
+  exerciseCmd providerCid DatapointProvider_Decode with
+    encodedDatapoint
+    extraArgs = noExtraArgs
+    actor

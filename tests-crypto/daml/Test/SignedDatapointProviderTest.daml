@@ -1,0 +1,158 @@
+-- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | The reference pull provider through `DatapointProvider_Decode`, with real
+-- signatures: a consumer that is no stakeholder hands it a payload the
+-- distributor signed off-ledger, and the provider either returns the data
+-- point, naming the contract's party as its distributor, or fails with the
+-- library's message.
+--
+-- The exact-instant expiry boundary is in `Test.ExpiryBoundaryTest`; the
+-- refusals that need no signature are in the live-capable
+-- `Test.PullProviderTest`.
+module Test.SignedDatapointProviderTest where
+
+import DA.Assert ((===))
+import DA.Optional (isNone, isSome)
+import qualified DA.TextMap as TM
+import DA.Time (addRelTime, hours, minutes)
+import Daml.Script
+
+import DataStandard.Codecs.Encoded (encodeSignedDataPoint, publishedAtField)
+import DataStandard.Codecs.Envelope (hashSignedDataPoint)
+import DataStandard.DataPointV1
+import DataStandard.TypesV1 (DataValue(..), Metadata(..))
+import SignedDatapointProducer.Provider
+
+import Test.Fixtures (isContractNotFound, noEncodedDatapoint, submitFailsMatching, submitFailsWith)
+import Test.PullFixtures
+
+-- The whole read: the returned view carries exactly the signed fields, the
+-- signed `expiresAt` among them, names the contract's party as distributor, and
+-- carries no metadata, since none is signed. The provider is not archived.
+testDecodeReturnsTheSignedDatapoint : Script ()
+testDecodeReturnsTheSignedDatapoint = do
+  f <- setupPull
+  now <- getTime
+  let payload = livePayload now
+  enc <- signAndEncode f.keyPair.privateKey payload
+  v <- submit (actAs f.consumer <> disclose f.disc) (decodeAs f.consumer f.providerCid enc)
+  v.distributor === f.distributor
+  v.publishedAt === payload.publishedAt
+  v.expiresAt === payload.expiresAt
+  v.schemaVersion === "1.0.0"
+  v.values === priceValues "BTC/USD" 65000.0
+  v.metadata === Metadata with values = TM.empty
+  active <- queryContractId f.distributor f.providerTpl
+  assertMsg "the provider must survive a read" (isSome active)
+
+-- An edited value leaves the signature well formed but bound to another
+-- payload.
+testTamperedPayloadRefused : Script ()
+testTamperedPayloadRefused = do
+  f <- setupPull
+  now <- getTime
+  let payload = livePayload now
+  sig <- signV3 f.keyPair.privateKey payload
+  let tampered = payload with values = priceValues "BTC/USD" 1.0
+  submitFailsWith f.consumer f.disc
+    (decodeAs f.consumer f.providerCid (encoded tampered sig)) "invalid signature"
+  -- The window is signed too: extending the expiry breaks the signature.
+  submitFailsWith f.consumer f.disc
+    (decodeAs f.consumer f.providerCid
+      (encoded (payload with expiresAt = addRelTime payload.expiresAt (hours 24)) sig))
+    "invalid signature"
+
+-- The signed expiry is the replay bound: a genuine payload past it is refused.
+testExpiredPayloadRefused : Script ()
+testExpiredPayloadRefused = do
+  f <- setupPull
+  now <- getTime
+  enc <- signAndEncode f.keyPair.privateKey
+    (pricePayload (addRelTime now (hours (-2))) (addRelTime now (minutes (-30))) "BTC/USD" 65000.0)
+  submitFailsWith f.consumer f.disc (decodeAs f.consumer f.providerCid enc) "payload expired"
+
+-- A window that ends before it begins is never live, however it is signed.
+testPublishedAfterExpiryRefused : Script ()
+testPublishedAfterExpiryRefused = do
+  f <- setupPull
+  now <- getTime
+  enc <- signAndEncode f.keyPair.privateKey
+    (pricePayload (addRelTime now (hours 1)) now "BTC/USD" 65000.0)
+  submitFailsWith f.consumer f.disc (decodeAs f.consumer f.providerCid enc) "published after expiry"
+
+-- A map that is not the distributor's encoding is refused by the strict
+-- decode before any signature is checked, with the field named.
+testMalformedEncodingRefused : Script ()
+testMalformedEncodingRefused = do
+  f <- setupPull
+  now <- getTime
+  let payload = livePayload now
+  sig <- signV3 f.keyPair.privateKey payload
+  let good = encodeSignedDataPoint payload sig
+      with_ vals = EncodedDatapoint with encodedValues = vals
+  submitFailsWith f.consumer f.disc
+    (decodeAs f.consumer f.providerCid (with_ (TM.insert publishedAtField (DVText "now") good)))
+    "wrong type for field: publishedAt"
+  submitFailsWith f.consumer f.disc
+    (decodeAs f.consumer f.providerCid (with_ (TM.insert "note" (DVText "hi") good)))
+    "unexpected field: note"
+
+-- An empty payload is what a consumer hands a push provider; a pull provider
+-- has nothing to authenticate and refuses it.
+testEmptyPayloadRefused : Script ()
+testEmptyPayloadRefused = do
+  f <- setupPull
+  submitFailsWith f.consumer f.disc
+    (decodeAs f.consumer f.providerCid noEncodedDatapoint) "missing field: publishedAt"
+
+-- A valid signature by a key the provider does not hold is no signature: the
+-- key on the contract is what authenticates the distributor.
+testSignatureFromAnotherKeyRefused : Script ()
+testSignatureFromAnotherKeyRefused = do
+  f <- setupPull
+  attacker <- secp256k1generatekeypair
+  now <- getTime
+  enc <- signAndEncode attacker.privateKey (livePayload now)
+  submitFailsWith f.consumer f.disc (decodeAs f.consumer f.providerCid enc) "invalid signature"
+
+-- The codec is pinned in the template: a payload signed over the bare root hash,
+-- as a `v2-datapoint-hash` signer signs, is refused by this provider.
+testBareRootSignatureRefused : Script ()
+testBareRootSignatureRefused = do
+  f <- setupPull
+  now <- getTime
+  let payload = livePayload now
+  bareSig <- secp256k1sign f.keyPair.privateKey (hashSignedDataPoint payload).value
+  submitFailsWith f.consumer f.disc
+    (decodeAs f.consumer f.providerCid (encoded payload bareSig)) "invalid signature"
+
+-- Rotation is revocation. The old contract id is gone for every party, so a
+-- genuine old-key payload no longer reads through it; the replacement refuses
+-- old-key payloads and reads new-key ones.
+--
+-- The old-key payload is valid on purpose. A stale disclosure still lets the
+-- submitter interpret the choice, and the inactive contract is rejected only
+-- after the body has run, so a payload the body refuses would fail on its own
+-- message first and prove nothing about the archive.
+testRotationRetiresTheOldKey : Script ()
+testRotationRetiresTheOldKey = do
+  f <- setupPull
+  now <- getTime
+  let payload = livePayload now
+  oldEnc <- signAndEncode f.keyPair.privateKey payload
+  newKeyPair <- secp256k1generatekeypair
+  newTpl <- submit f.distributor $ exerciseCmd f.providerTpl RotateKey with
+    newPublicKey = newKeyPair.publicKey
+  retired <- queryContractId f.distributor f.providerTpl
+  assertMsg "the retired provider must be archived" (isNone retired)
+  submitFailsMatching f.consumer f.disc (decodeAs f.consumer f.providerCid oldEnc)
+    isContractNotFound "a retired provider no longer reads"
+
+  Some newDisc <- queryDisclosure f.distributor newTpl
+  let newCid = toInterfaceContractId @DatapointProvider newTpl
+  submitFailsWith f.consumer newDisc (decodeAs f.consumer newCid oldEnc) "invalid signature"
+  newEnc <- signAndEncode newKeyPair.privateKey payload
+  v <- submit (actAs f.consumer <> disclose newDisc) (decodeAs f.consumer newCid newEnc)
+  v.distributor === f.distributor
+  v.expiresAt === payload.expiresAt

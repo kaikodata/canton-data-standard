@@ -1,8 +1,10 @@
 -- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
--- | A reference producer. A distributor's whole obligation is what this module
--- does: implement `PublishedDataPoint` on a template it signs.
+-- | A reference producer for the push model: the contract holds its data
+-- point. A distributor's whole obligation is what this module does: implement
+-- `DatapointProvider` on a template it signs, returning the data point it holds
+-- from the view and from `DatapointProvider_Decode`.
 module DataProducer.PriceOracle where
 
 import qualified DA.TextMap as TM
@@ -11,41 +13,71 @@ import DataStandard.Codecs.Values (insertField)
 import DataStandard.DataPointV1
 import DataStandard.TypesV1
 
--- | A published asset-pair price.
+-- | A published asset-pair price, under schema "1.0.0": an `assetPair` text
+-- field and a `price` decimal field.
 --
 -- No observers, on purpose: a reader that is not a stakeholder obtains the
 -- contract by explicit disclosure and reads it through
--- `PublishedDataPoint_Fetch`, so publishing costs the same at any audience size.
+-- `DatapointProvider_Decode`, so publishing costs the same at any audience size.
 template PublishedPrice
   with
     oracle    : Party
       -- ^ The distributor; signs and owns the publication.
     assetPair : Text
+      -- ^ The feed, under the key the payload uses.
     price     : Decimal
+      -- ^ The published price.
     at        : Time
       -- ^ When the price was produced.
+    expiresAt : Time
+      -- ^ The instant after which a read of this publication is refused; the
+      -- boundary instant itself is still accepted.
   where
     signatory oracle
+    ensure expiresAt >= at
 
-    interface instance PublishedDataPoint for PublishedPrice where
-      view = PublishedDataPointView with
-        distributor   = oracle
-        publishedAt   = at
-        schemaVersion = "1.0.0"
-        values        = insertField "assetPair" assetPair
-                      $ insertField "price"     price
-                        TM.empty
-        metadata      = Metadata with
-          values = TM.fromList [("exampleoracle.com/source", "reference-implementation")]
+    interface instance DatapointProvider for PublishedPrice where
+      view = DatapointProviderView with
+        distributor = oracle
+        datapoint   = Some (priceDatapoint this)
+      datapointProvider_decodeImpl _ arg = decodeHeld (priceDatapoint this) arg
 
     -- | Publish a fresh price by archiving this contract and creating its
     -- replacement, so a consumer holding the old contract id fails fast instead
     -- of reading a stale price. Revocation is the same with no replacement.
     choice UpdatePrice : ContractId PublishedPrice
       with
-        newPrice : Decimal
-        newAt    : Time
+        newPrice     : Decimal
+          -- ^ The replacement price.
+        newAt        : Time
+          -- ^ When the replacement was produced; later than the current one.
+        newExpiresAt : Time
+          -- ^ The replacement's expiry, at or after `newAt`.
       controller oracle
       do
         assertMsg "publication time must increase" (newAt > at)
-        create this with price = newPrice, at = newAt
+        create this with price = newPrice, at = newAt, expiresAt = newExpiresAt
+
+-- | The data point a `PublishedPrice` holds.
+priceDatapoint : PublishedPrice -> DatapointView
+priceDatapoint p = DatapointView with
+  distributor   = p.oracle
+  publishedAt   = p.at
+  expiresAt     = p.expiresAt
+  schemaVersion = "1.0.0"
+  values        = insertField "assetPair" p.assetPair
+                $ insertField "price"     p.price
+                  TM.empty
+  metadata      = Metadata with
+    values = TM.fromList [("exampleoracle.com/source", "reference-implementation")]
+
+-- | The decode of a contract holding its data point: it takes no encoded
+-- payload, and returns the data point it holds until ledger time passes the
+-- data point's `expiresAt`, the boundary instant included.
+decodeHeld : DatapointView -> DatapointProvider_Decode -> Update DatapointView
+decodeHeld dp arg = do
+  assertMsg "push data point takes no encoded payload"
+    (TM.null arg.encodedDatapoint.encodedValues)
+  now <- getTime
+  assertMsg "data point expired" (now <= dp.expiresAt)
+  pure dp

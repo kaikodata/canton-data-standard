@@ -1,22 +1,80 @@
 -- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
--- | The generic data point interface. A distributor implements
--- `PublishedDataPoint` on its own template to publish key/value market data; a
--- consumer reads it through the interface, without depending on the
--- distributor's package.
+-- | The data point interface. A distributor implements `DatapointProvider` on
+-- its own template; a consumer reads a data point through the interface's one
+-- choice, `DatapointProvider_Decode`, without depending on the distributor's
+-- package.
+--
+-- One interface covers both delivery models. A contract that holds its data
+-- point (push) returns it. A contract that decodes payloads delivered
+-- off-ledger (pull) authenticates the payload it is handed and returns the data
+-- point it carries. Either way the consumer receives the same `DatapointView`,
+-- so its code does not depend on how the data point reached it.
+--
+-- How a pull payload is encoded and how its origin is proven are the
+-- distributor's own choices, made inside its implementation of this interface:
+-- the standard names none, so a distributor can change its encoding without a
+-- new version of this package. This package holds types, one interface, and
+-- one check on what an implementation returns, and no other code: a package
+-- defining an interface can never be smart-contract-upgraded, so code placed
+-- here could never be fixed.
 module DataStandard.DataPointV1 where
 
 import DataStandard.TypesV1 (Metadata, Values)
 
--- | The view every `PublishedDataPoint` implementation exposes.
-data PublishedDataPointView = PublishedDataPointView with
+-- | A data point as delivered to `DatapointProvider_Decode`: empty for a
+-- provider that holds its data point, or the payload a pull provider decodes.
+data EncodedDatapoint = EncodedDatapoint with
+    encodedValues : Values
+      -- ^ The payload and its proof of origin, in the distributor's own
+      -- encoding, which only the distributor's implementation interprets.
+      -- Empty for a data point held by the contract.
+  deriving (Eq, Show)
+
+-- | Extra data an app's backend passes to the implementation of a choice, as in
+-- the token standard. A distributor documents the keys its implementation
+-- reads; an implementation that needs none ignores it.
+data ChoiceContext = ChoiceContext with
+    values : Values
+      -- ^ The values the distributor's backend passes in. The keys are internal
+      -- to the distributor and are not read by third-party code.
+  deriving (Eq, Show)
+
+-- | The choice context and the caller's metadata, passed together to a choice.
+-- It mirrors `Splice.Api.Token.MetadataV1`'s `ExtraArgs` field for field,
+-- built on this standard's own `Values` and `Metadata` instead of importing
+-- it, which keeps the standard free of the token-standard dependency.
+data ExtraArgs = ExtraArgs with
+    context : ChoiceContext
+      -- ^ Extra arguments for the distributor's implementation, provided by the
+      -- distributor through an off-ledger API.
+    meta : Metadata
+      -- ^ Additional metadata from the caller of the choice. Their meaning is
+      -- agreed case by case between the caller and the distributor, or by a
+      -- later standard.
+  deriving (Eq, Show)
+
+-- | One data point: who published it, its validity window, its payload, and
+-- the schema the payload follows. It is what `DatapointProvider_Decode`
+-- returns in both delivery models, so consumer code reads a pushed data point
+-- and a pulled one identically.
+data DatapointView = DatapointView with
     distributor : Party
-      -- ^ The party that published the data, and whom the consumer chooses to
-      -- trust as its source.
+      -- ^ The party that published the data point, whom the consumer chooses to
+      -- trust as its source. It is a signatory of the provider contract:
+      -- `DatapointProvider_Decode` refuses any other party, so no
+      -- implementation can publish under another distributor's name. An
+      -- implementation never takes it from the payload.
     publishedAt : Time
-      -- ^ When the distributor produced the data, which is not necessarily when
-      -- the contract was created.
+      -- ^ When the distributor produced the data point, which is not
+      -- necessarily when any contract was created.
+    expiresAt : Time
+      -- ^ The instant after which the data point is refused; the boundary
+      -- instant itself is still accepted. At or after `publishedAt`. For a pull
+      -- payload it is covered by the proof of origin, which makes it the bound
+      -- on replaying a captured payload; for a held data point it is the
+      -- distributor's own bound on how long the contract stays usable.
     schemaVersion : Text
       -- ^ Semantic version of the `values` schema. It describes a given feed's
       -- payload and evolves per distributor, independently of the interface
@@ -24,19 +82,80 @@ data PublishedDataPointView = PublishedDataPointView with
     values : Values
       -- ^ The payload, as a map of field names to tagged values.
     metadata : Metadata
-      -- ^ Additive annotations that are not part of the data itself.
+      -- ^ Additive annotations that are not part of the data itself. A pull
+      -- provider returns only what its proof of origin covers, which may be
+      -- nothing.
   deriving (Eq, Show)
 
-interface PublishedDataPoint where
-  viewtype PublishedDataPointView
+-- | The view every `DatapointProvider` implementation exposes. It is what
+-- off-ledger readers, such as an interface-filtered transaction stream or PQS,
+-- see without exercising anything.
+data DatapointProviderView = DatapointProviderView with
+    distributor : Party
+      -- ^ The party publishing through this contract, its signatory. Equal to
+      -- the `distributor` of every data point the contract returns. The ledger
+      -- checks the choice's result, not the view: an off-ledger reader that
+      -- relies on it compares it with the contract's signatories, which every
+      -- create event carries.
+    datapoint : Optional DatapointView
+      -- ^ `Some` for a contract that holds its data point, so an off-ledger
+      -- reader reads it here without exercising the choice; `None` for a
+      -- provider that decodes payloads delivered off-ledger. When `Some`, it is
+      -- the data point `DatapointProvider_Decode` returns for an empty
+      -- `EncodedDatapoint` while it has not expired.
+  deriving (Eq, Show)
 
-  -- | Read the view from a contract the caller can see. A party holding the
-  -- contract by explicit disclosure is not a stakeholder and so cannot `fetch`
-  -- it; this choice is authorised by the caller alone, and returns the view
-  -- rather than the implementing template.
-  nonconsuming choice PublishedDataPoint_Fetch : PublishedDataPointView
+-- | The data point interface. A consumer references a data point as the pair
+-- `(ContractId DatapointProvider, EncodedDatapoint)` in both delivery models,
+-- and reads it by exercising `DatapointProvider_Decode` on that pair.
+--
+-- Rotating whatever a provider authenticates payloads with, and replacing a
+-- held data point, are instance replacement through choices on the
+-- distributor's own template: that policy belongs to the distributor, so the
+-- interface defines none.
+interface DatapointProvider where
+  viewtype DatapointProviderView
+
+  -- | The distributor's implementation of `DatapointProvider_Decode`. It
+  -- receives the contract's own id and the choice's arguments, and returns the
+  -- data point or fails, under the contract stated on the choice.
+  datapointProvider_decodeImpl : ContractId DatapointProvider -> DatapointProvider_Decode -> Update DatapointView
+
+  -- | Read a data point through the provider: the one read path of the
+  -- standard, for a stakeholder and for a party holding the contract by
+  -- explicit disclosure alike. A disclosed contract cannot be `fetch`ed by a
+  -- non-stakeholder; this choice is authorised by the actor alone. It never
+  -- archives the contract, so one provider serves any number of consumers
+  -- without contention.
+  --
+  -- For a contract that holds its data point, `encodedDatapoint` is empty and
+  -- the choice returns that data point; an implementation refuses a non-empty
+  -- one. For a pull provider, `encodedDatapoint` carries the payload and its
+  -- proof of origin in the distributor's own encoding; the implementation
+  -- authenticates it and returns the data point it carries, or fails. In both
+  -- models an implementation fails once ledger time is strictly after the data
+  -- point's `expiresAt`, and returns a `distributor` its contract names, never
+  -- a party the payload names.
+  --
+  -- The choice body checks one thing itself: the returned `distributor` must
+  -- be a signatory of the contract, or the choice fails. Everything else is the
+  -- distributor's code, and it runs with the authority of the actor and of the
+  -- contract's signatories. A consumer therefore trusts a distributor's
+  -- package as it trusts the distributor, and exercises the choice only as a
+  -- party whose authority it is willing to lend to that code.
+  nonconsuming choice DatapointProvider_Decode : DatapointView
     with
+      encodedDatapoint : EncodedDatapoint
+        -- ^ Empty for a contract that holds its data point; the payload to
+        -- authenticate for a pull provider.
+      extraArgs : ExtraArgs
+        -- ^ The distributor's choice context and the caller's metadata.
       actor : Party
-        -- ^ The party reading the data, and the sole controller of the choice.
+        -- ^ The party reading the data point, and the sole controller of the
+        -- choice.
     controller actor
-    do pure (view this)
+    do
+      v <- datapointProvider_decodeImpl this self arg
+      assertMsg "distributor is not a signatory of the provider"
+        (v.distributor `elem` signatory this)
+      pure v

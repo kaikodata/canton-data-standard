@@ -10,15 +10,31 @@
 module Test.SwitchingDemoTest where
 
 import DA.Assert ((===))
+import DA.Time (addRelTime, hours)
 import Daml.Script
 
 import SwitchingConsumer.Trading
 import SwitchingDistributorDirect.Oracle
 import SwitchingDistributorMarketMaker.Oracle
-import DataStandard.DataPointV1 (PublishedDataPoint)
+import DataStandard.DataPointV1 (DatapointProvider)
 import DataStandard.Codecs.Values (emptyMetadata)
 import Test.Fixtures
 import Test.Templates
+
+-- | Accept a switch offer off the provider it pins, which holds its data
+-- point.
+acceptSwitchHeld : AcceptDataPointSwitch
+acceptSwitchHeld = AcceptDataPointSwitch with
+  encodedDatapoint = noEncodedDatapoint
+  extraArgs = noExtraArgs
+
+-- | Accept a cross-check offer off two providers holding their data points.
+acceptCrossCheckHeld : AcceptCrossCheck
+acceptCrossCheckHeld = AcceptCrossCheck with
+  encodedDatapointA = noEncodedDatapoint
+  extraArgsA = noExtraArgs
+  encodedDatapointB = noEncodedDatapoint
+  extraArgsB = noExtraArgs
 
 -- | Both distributors publish the same feed at the same price (the market maker's
 -- bid/ask straddle it), and the one `DataPointSwitchOffer` choice settles against
@@ -35,19 +51,19 @@ testSwitchAcrossDistributors = do
 
   directCid <- submit oracleDirect $ createCmd DirectQuote with
     oracle = oracleDirect, assetPair = "BTC/USD"
-    price = 65000.0, publishedAt = now
+    price = 65000.0, publishedAt = now, expiresAt = addRelTime now (hours 1)
   mmCid <- submit oracleMM $ createCmd MarketMakerQuote with
     oracle = oracleMM, assetPair = "BTC/USD"
-    bid = 64999.0, ask = 65001.0, publishedAt = now
+    bid = 64999.0, ask = 65001.0, publishedAt = now, expiresAt = addRelTime now (hours 1)
 
   -- The same consumer choice handles the direct distributor ...
   directOfferCid <- submit seller $ createCmd DataPointSwitchOffer with
     seller, buyer, expectedDistributor = oracleDirect, assetPair = "BTC/USD"
     quantity = 0.5
-    dataCid = toInterfaceContractId @PublishedDataPoint directCid
+    dataCid = toInterfaceContractId @DatapointProvider directCid
   Some directDisc <- queryDisclosure oracleDirect directCid
   directSettleCid <- submit (actAs buyer <> disclose directDisc) $
-    exerciseCmd directOfferCid AcceptDataPointSwitch
+    exerciseCmd directOfferCid acceptSwitchHeld
   Some directSettle <- queryContractId buyer directSettleCid
   directSettle.price       === 65000.0
   directSettle.distributor === oracleDirect
@@ -56,10 +72,10 @@ testSwitchAcrossDistributors = do
   mmOfferCid <- submit seller $ createCmd DataPointSwitchOffer with
     seller, buyer, expectedDistributor = oracleMM, assetPair = "BTC/USD"
     quantity = 0.5
-    dataCid = toInterfaceContractId @PublishedDataPoint mmCid
+    dataCid = toInterfaceContractId @DatapointProvider mmCid
   Some mmDisc <- queryDisclosure oracleMM mmCid
   mmSettleCid <- submit (actAs buyer <> disclose mmDisc) $
-    exerciseCmd mmOfferCid AcceptDataPointSwitch
+    exerciseCmd mmOfferCid acceptSwitchHeld
   Some mmSettle <- queryContractId buyer mmSettleCid
   mmSettle.price       === 65000.0
   mmSettle.distributor === oracleMM
@@ -77,17 +93,17 @@ testRejectsUntrustedDistributor = do
 
   mmCid <- submit oracleMM $ createCmd MarketMakerQuote with
     oracle = oracleMM, assetPair = "BTC/USD"
-    bid = 64999.0, ask = 65001.0, publishedAt = now
+    bid = 64999.0, ask = 65001.0, publishedAt = now, expiresAt = addRelTime now (hours 1)
   offerCid <- submit seller $ createCmd DataPointSwitchOffer with
     seller, buyer, expectedDistributor = oracleDirect, assetPair = "BTC/USD"
     quantity = 0.5
-    dataCid = toInterfaceContractId @PublishedDataPoint mmCid
+    dataCid = toInterfaceContractId @DatapointProvider mmCid
   Some disc <- queryDisclosure oracleMM mmCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptDataPointSwitch)
+  submitFailsWith buyer disc (exerciseCmd offerCid acceptSwitchHeld)
     "untrusted distributor"
 
 -- | A trusted distributor publishing a schema without an `assetPair` field
--- aborts on the missing field. `TestFeed` is a valid `PublishedDataPoint`
+-- aborts on the missing field. `TestFeed` is a valid `DatapointProvider`
 -- implementation carrying `feedId`/`rate`, not `assetPair`.
 testSwitchRejectsForeignSchema : Script ()
 testSwitchRejectsForeignSchema = do
@@ -98,13 +114,13 @@ testSwitchRejectsForeignSchema = do
 
   feedCid <- submit oracle $ createCmd TestFeed with
     oracle, subscriber = oracle, feedId = "eurc-usd", rate = 1.0432, at = now
-    meta = emptyMetadata
+    expiresAt = addRelTime now (hours 1), meta = emptyMetadata
   offerCid <- submit seller $ createCmd DataPointSwitchOffer with
     seller, buyer, expectedDistributor = oracle, assetPair = "BTC/USD"
     quantity = 0.5
-    dataCid = toInterfaceContractId @PublishedDataPoint feedCid
+    dataCid = toInterfaceContractId @DatapointProvider feedCid
   Some disc <- queryDisclosure oracle feedCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptDataPointSwitch)
+  submitFailsWith buyer disc (exerciseCmd offerCid acceptSwitchHeld)
     "published data missing field: assetPair"
 
 -- | When two trusted distributors agree within tolerance, the cross-check settles
@@ -119,22 +135,22 @@ testCrossCheckSettlesWhenDistributorsAgree = do
 
   directCid <- submit oracleDirect $ createCmd DirectQuote with
     oracle = oracleDirect, assetPair = "BTC/USD"
-    price = 65000.0, publishedAt = now
+    price = 65000.0, publishedAt = now, expiresAt = addRelTime now (hours 1)
   -- Mid of 64998/65006 is 65002, ten dollars above the direct distributor.
   mmCid <- submit oracleMM $ createCmd MarketMakerQuote with
     oracle = oracleMM, assetPair = "BTC/USD"
-    bid = 64998.0, ask = 65006.0, publishedAt = now
+    bid = 64998.0, ask = 65006.0, publishedAt = now, expiresAt = addRelTime now (hours 1)
 
   offerCid <- submit seller $ createCmd CrossCheckOffer with
     seller, buyer
     expectedDistributorA = oracleDirect, expectedDistributorB = oracleMM
     assetPair = "BTC/USD", quantity = 0.5, tolerance = 50.0
-    dataCidA = toInterfaceContractId @PublishedDataPoint directCid
-    dataCidB = toInterfaceContractId @PublishedDataPoint mmCid
+    dataCidA = toInterfaceContractId @DatapointProvider directCid
+    dataCidB = toInterfaceContractId @DatapointProvider mmCid
   Some discA <- queryDisclosure oracleDirect directCid
   Some discB <- queryDisclosure oracleMM mmCid
   settleCid <- submit (actAs buyer <> disclose discA <> disclose discB) $
-    exerciseCmd offerCid AcceptCrossCheck
+    exerciseCmd offerCid acceptCrossCheckHeld
   Some s <- queryContractId buyer settleCid
   s.price          === 65001.0
   s.distributorA   === oracleDirect
@@ -152,21 +168,21 @@ testCrossCheckRejectsWhenDistributorsDisagree = do
 
   directCid <- submit oracleDirect $ createCmd DirectQuote with
     oracle = oracleDirect, assetPair = "BTC/USD"
-    price = 65000.0, publishedAt = now
+    price = 65000.0, publishedAt = now, expiresAt = addRelTime now (hours 1)
   -- Mid of 69999/70001 is 70000, five thousand above the direct distributor.
   mmCid <- submit oracleMM $ createCmd MarketMakerQuote with
     oracle = oracleMM, assetPair = "BTC/USD"
-    bid = 69999.0, ask = 70001.0, publishedAt = now
+    bid = 69999.0, ask = 70001.0, publishedAt = now, expiresAt = addRelTime now (hours 1)
 
   offerCid <- submit seller $ createCmd CrossCheckOffer with
     seller, buyer
     expectedDistributorA = oracleDirect, expectedDistributorB = oracleMM
     assetPair = "BTC/USD", quantity = 0.5, tolerance = 50.0
-    dataCidA = toInterfaceContractId @PublishedDataPoint directCid
-    dataCidB = toInterfaceContractId @PublishedDataPoint mmCid
+    dataCidA = toInterfaceContractId @DatapointProvider directCid
+    dataCidB = toInterfaceContractId @DatapointProvider mmCid
   Some discA <- queryDisclosure oracleDirect directCid
   Some discB <- queryDisclosure oracleMM mmCid
   expectAbort
     (trySubmit (actAs buyer <> disclose discA <> disclose discB)
-       (exerciseCmd offerCid AcceptCrossCheck))
+       (exerciseCmd offerCid acceptCrossCheckHeld))
     "distributors disagree beyond tolerance"

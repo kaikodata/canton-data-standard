@@ -15,10 +15,24 @@ import DataProducer.PriceOracle
 import QuoteConsumer.Trading
 import QuoteProducer.PriceOracle
 import DataStandard.Codecs.Quote (valuesToQuote)
-import DataStandard.DataPointV1 (PublishedDataPoint)
+import DataStandard.DataPointV1 (DatapointProvider)
 import DataStandard.Codecs.Values (emptyMetadata)
 import Test.Fixtures
 import Test.Templates
+
+-- | Accept a data-point offer off a provider holding its data point: the
+-- provider's id and an empty `EncodedDatapoint`.
+acceptHeld : HasToInterface t DatapointProvider => ContractId t -> AcceptTrade
+acceptHeld cid = AcceptTrade with
+  providerCid = toInterfaceContractId @DatapointProvider cid
+  encodedDatapoint = noEncodedDatapoint
+  extraArgs = noExtraArgs
+
+-- | Accept a quote offer off the provider it pins, which holds its quote.
+acceptQuoteHeld : AcceptQuoteTrade
+acceptQuoteHeld = AcceptQuoteTrade with
+  encodedDatapoint = noEncodedDatapoint
+  extraArgs = noExtraArgs
 
 testConsumerTradesOffProducersPrice : Script ()
 testConsumerTradesOffProducersPrice = do
@@ -28,17 +42,23 @@ testConsumerTradesOffProducersPrice = do
   now    <- getTime
   priceCid <- submit oracle $ createCmd PublishedPrice with
     oracle, assetPair = "BTC/USD", price = 65000.0, at = now
+    expiresAt = addRelTime now (hours 1)
   offerCid <- submit seller $ createCmd TradeOffer with
     seller, buyer, assetPair = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24
-    priceDataCid = toInterfaceContractId @PublishedDataPoint priceCid
   Some disc <- queryDisclosure oracle priceCid
   settlementCid <- submit (actAs buyer <> disclose disc) $
-    exerciseCmd offerCid AcceptTrade
+    exerciseCmd offerCid (acceptHeld priceCid)
   Some s <- queryContractId buyer settlementCid
   s.price       === 65000.0
   s.totalAmount === 32500.0
   s.distributor === oracle
+  s.publishedAt === now
+  s.expiresAt   === addRelTime now (hours 1)
+  -- The pair the trade settled on is its evidence: here the publication's id
+  -- and the empty payload a held data point takes.
+  s.providerCid === toInterfaceContractId @DatapointProvider priceCid
+  s.encodedDatapoint === noEncodedDatapoint
 
 testConsumerRejectsWrongAssetPair : Script ()
 testConsumerRejectsWrongAssetPair = do
@@ -48,12 +68,12 @@ testConsumerRejectsWrongAssetPair = do
   now    <- getTime
   priceCid <- submit oracle $ createCmd PublishedPrice with
     oracle, assetPair = "ETH/USD", price = 3200.0, at = now
+    expiresAt = addRelTime now (hours 1)
   offerCid <- submit seller $ createCmd TradeOffer with
     seller, buyer, assetPair = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24
-    priceDataCid = toInterfaceContractId @PublishedDataPoint priceCid
   Some disc <- queryDisclosure oracle priceCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptTrade) "asset pair mismatch"
+  submitFailsWith buyer disc (exerciseCmd offerCid (acceptHeld priceCid)) "asset pair mismatch"
 
 testUpdateRequiresIncreasingTime : Script ()
 testUpdateRequiresIncreasingTime = do
@@ -61,11 +81,13 @@ testUpdateRequiresIncreasingTime = do
   now    <- getTime
   priceCid <- submit oracle $ createCmd PublishedPrice with
     oracle, assetPair = "BTC/USD", price = 65000.0, at = now
+    expiresAt = addRelTime now (hours 1)
   submitFailsWithNoDisclosure oracle
-    (exerciseCmd priceCid UpdatePrice with newPrice = 66000.0, newAt = now)
+    (exerciseCmd priceCid UpdatePrice with
+       newPrice = 66000.0, newAt = now, newExpiresAt = addRelTime now (hours 1))
     "publication time must increase"
 
--- TestFeed is a valid PublishedDataPoint implementation with a different schema:
+-- TestFeed is a valid DatapointProvider implementation with a different schema:
 -- it carries no "assetPair" field.
 testConsumerRejectsForeignSchema : Script ()
 testConsumerRejectsForeignSchema = do
@@ -75,13 +97,12 @@ testConsumerRejectsForeignSchema = do
   now    <- getTime
   feedCid <- submit oracle $ createCmd TestFeed with
     oracle, subscriber = oracle, feedId = "eurc-usd", rate = 1.0432, at = now
-    meta = emptyMetadata
+    expiresAt = addRelTime now (hours 1), meta = emptyMetadata
   offerCid <- submit seller $ createCmd TradeOffer with
     seller, buyer, assetPair = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24
-    priceDataCid = toInterfaceContractId @PublishedDataPoint feedCid
   Some disc <- queryDisclosure oracle feedCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptTrade)
+  submitFailsWith buyer disc (exerciseCmd offerCid (acceptHeld feedCid))
     "published data missing field: assetPair"
 
 testProducerUpdatesPrice : Script ()
@@ -90,17 +111,22 @@ testProducerUpdatesPrice = do
   now    <- getTime
   priceCid <- submit oracle $ createCmd PublishedPrice with
     oracle, assetPair = "BTC/USD", price = 65000.0, at = now
+    expiresAt = addRelTime now (hours 1)
   newCid <- submit oracle $ exerciseCmd priceCid UpdatePrice with
     newPrice = 66000.0, newAt = addRelTime now (minutes 1)
+    newExpiresAt = addRelTime now (hours 1)
   old <- queryContractId oracle priceCid
   assertMsg "stale publication must be archived" (isNone old)
-  Some v <- queryInterfaceContractId oracle
-    (toInterfaceContractId @PublishedDataPoint newCid)
+  Some pv <- queryInterfaceContractId oracle
+    (toInterfaceContractId @DatapointProvider newCid)
+  Some v <- pure pv.datapoint
   v.publishedAt === addRelTime now (minutes 1)
+  v.expiresAt === addRelTime now (hours 1)
 
--- An offer snapshots a specific contract id, so a producer refresh archives
--- it and the late accept fails outright instead of trading on stale data.
--- The quote path has the same behaviour; see `testQuoteAcceptFailsAfterRefresh`.
+-- A producer refresh archives the contract the buyer read, so an accept handed
+-- the old contract id fails outright instead of trading on stale data. The
+-- quote path, whose offer pins the id, has the same behaviour; see
+-- `testQuoteAcceptFailsAfterRefresh`.
 testAcceptFailsAfterPriceRefresh : Script ()
 testAcceptFailsAfterPriceRefresh = do
   oracle <- allocateParty "ExampleOracle"
@@ -109,14 +135,15 @@ testAcceptFailsAfterPriceRefresh = do
   now    <- getTime
   priceCid <- submit oracle $ createCmd PublishedPrice with
     oracle, assetPair = "BTC/USD", price = 65000.0, at = now
+    expiresAt = addRelTime now (hours 1)
   offerCid <- submit seller $ createCmd TradeOffer with
     seller, buyer, assetPair = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24
-    priceDataCid = toInterfaceContractId @PublishedDataPoint priceCid
   Some disc <- queryDisclosure oracle priceCid
   _ <- submit oracle $ exerciseCmd priceCid UpdatePrice with
     newPrice = 66000.0, newAt = addRelTime now (minutes 1)
-  submitFailsMatching buyer disc (exerciseCmd offerCid AcceptTrade)
+    newExpiresAt = addRelTime now (hours 1)
+  submitFailsMatching buyer disc (exerciseCmd offerCid (acceptHeld priceCid))
     isContractNotFound "the refreshed publication's old contract id is gone"
 
 testConsumerTradesOffProducersQuote : Script ()
@@ -128,13 +155,14 @@ testConsumerTradesOffProducersQuote = do
   let observedAt = addRelTime now (minutes (-1))
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "BTC/USD", price = 65000.0, priceTime = observedAt, publishedAt = now
+    expiresAt = addRelTime now (hours 1)
   offerCid <- submit seller $ createCmd QuoteTradeOffer with
     seller, buyer, feedId = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24, maxPriceAge = hours 24
-    quoteCid = toInterfaceContractId @PublishedDataPoint quoteCid
+    quoteCid = toInterfaceContractId @DatapointProvider quoteCid
   Some disc <- queryDisclosure oracle quoteCid
   settlementCid <- submit (actAs buyer <> disclose disc) $
-    exerciseCmd offerCid AcceptQuoteTrade
+    exerciseCmd offerCid acceptQuoteHeld
   Some s <- queryContractId buyer settlementCid
   s.price       === 65000.0
   s.totalAmount === 32500.0
@@ -150,12 +178,13 @@ testQuoteConsumerRejectsWrongFeed = do
   now    <- getTime
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "ETH/USD", price = 3200.0, priceTime = now, publishedAt = now
+    expiresAt = addRelTime now (hours 1)
   offerCid <- submit seller $ createCmd QuoteTradeOffer with
     seller, buyer, feedId = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24, maxPriceAge = hours 24
-    quoteCid = toInterfaceContractId @PublishedDataPoint quoteCid
+    quoteCid = toInterfaceContractId @DatapointProvider quoteCid
   Some disc <- queryDisclosure oracle quoteCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptQuoteTrade) "feed mismatch"
+  submitFailsWith buyer disc (exerciseCmd offerCid acceptQuoteHeld) "feed mismatch"
 
 testQuoteUpdateRequiresIncreasingTime : Script ()
 testQuoteUpdateRequiresIncreasingTime = do
@@ -163,9 +192,11 @@ testQuoteUpdateRequiresIncreasingTime = do
   now    <- getTime
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "BTC/USD", price = 65000.0, priceTime = now, publishedAt = now
+    expiresAt = addRelTime now (hours 1)
   submitFailsWithNoDisclosure oracle
     (exerciseCmd quoteCid UpdateQuote with
-       newPrice = 66000.0, newPriceTime = now, newPublishedAt = now)
+       newPrice = 66000.0, newPriceTime = now, newPublishedAt = now
+       newExpiresAt = addRelTime now (hours 1))
     "publication time must increase"
 
 testProducerUpdatesQuote : Script ()
@@ -174,14 +205,17 @@ testProducerUpdatesQuote = do
   now    <- getTime
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "BTC/USD", price = 65000.0, priceTime = now, publishedAt = now
+    expiresAt = addRelTime now (hours 1)
   let published = addRelTime now (minutes 2)
       observed  = addRelTime now (minutes 1)
   newCid <- submit oracle $ exerciseCmd quoteCid UpdateQuote with
     newPrice = 66000.0, newPriceTime = observed, newPublishedAt = published
+    newExpiresAt = addRelTime now (hours 1)
   old <- queryContractId oracle quoteCid
   assertMsg "stale publication must be archived" (isNone old)
-  Some v <- queryInterfaceContractId oracle
-    (toInterfaceContractId @PublishedDataPoint newCid)
+  Some pv <- queryInterfaceContractId oracle
+    (toInterfaceContractId @DatapointProvider newCid)
+  Some v <- pure pv.datapoint
   v.publishedAt === published
   Right q <- pure (valuesToQuote v.values)
   q.price     === 66000.0
@@ -197,15 +231,17 @@ testQuoteAcceptFailsAfterRefresh = do
   now    <- getTime
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "BTC/USD", price = 65000.0, priceTime = now, publishedAt = now
+    expiresAt = addRelTime now (hours 1)
   offerCid <- submit seller $ createCmd QuoteTradeOffer with
     seller, buyer, feedId = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24, maxPriceAge = hours 24
-    quoteCid = toInterfaceContractId @PublishedDataPoint quoteCid
+    quoteCid = toInterfaceContractId @DatapointProvider quoteCid
   Some disc <- queryDisclosure oracle quoteCid
   let later = addRelTime now (minutes 1)
   _ <- submit oracle $ exerciseCmd quoteCid UpdateQuote with
     newPrice = 66000.0, newPriceTime = later, newPublishedAt = later
-  submitFailsMatching buyer disc (exerciseCmd offerCid AcceptQuoteTrade)
+    newExpiresAt = addRelTime now (hours 1)
+  submitFailsMatching buyer disc (exerciseCmd offerCid acceptQuoteHeld)
     isContractNotFound "the refreshed quote's old contract id is gone"
 
 -- The data-point consumer rejects a publication from a distributor other than
@@ -220,12 +256,12 @@ testDataConsumerRejectsUntrustedDistributor = do
   now     <- getTime
   priceCid <- submit oracle $ createCmd PublishedPrice with
     oracle, assetPair = "BTC/USD", price = 65000.0, at = now
+    expiresAt = addRelTime now (hours 1)
   offerCid <- submit seller $ createCmd TradeOffer with
     seller, buyer, assetPair = "BTC/USD", quantity = 0.5
     expectedDistributor = other, maxQuoteAge = hours 24
-    priceDataCid = toInterfaceContractId @PublishedDataPoint priceCid
   Some disc <- queryDisclosure oracle priceCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptTrade) "untrusted distributor"
+  submitFailsWith buyer disc (exerciseCmd offerCid (acceptHeld priceCid)) "untrusted distributor"
 
 -- The data-point consumer rejects a publication older than its staleness bound:
 -- the price is two hours old and the offer admits at most one hour.
@@ -237,13 +273,12 @@ testDataConsumerRejectsStaleData = do
   now     <- getTime
   priceCid <- submit oracle $ createCmd PublishedPrice with
     oracle, assetPair = "BTC/USD", price = 65000.0
-    at = addRelTime now (hours (-2))
+    at = addRelTime now (hours (-2)), expiresAt = addRelTime now (hours 3)
   offerCid <- submit seller $ createCmd TradeOffer with
     seller, buyer, assetPair = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 1
-    priceDataCid = toInterfaceContractId @PublishedDataPoint priceCid
   Some disc <- queryDisclosure oracle priceCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptTrade) "data too stale"
+  submitFailsWith buyer disc (exerciseCmd offerCid (acceptHeld priceCid)) "data too stale"
 
 -- The quote consumer rejects a quote from a distributor other than the one the
 -- offer pins, the same distributor gate as the data-point consumer.
@@ -256,12 +291,13 @@ testQuoteConsumerRejectsUntrustedDistributor = do
   now     <- getTime
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "BTC/USD", price = 65000.0, priceTime = now, publishedAt = now
+    expiresAt = addRelTime now (hours 1)
   offerCid <- submit seller $ createCmd QuoteTradeOffer with
     seller, buyer, feedId = "BTC/USD", quantity = 0.5
     expectedDistributor = other, maxQuoteAge = hours 24, maxPriceAge = hours 24
-    quoteCid = toInterfaceContractId @PublishedDataPoint quoteCid
+    quoteCid = toInterfaceContractId @DatapointProvider quoteCid
   Some disc <- queryDisclosure oracle quoteCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptQuoteTrade) "untrusted distributor"
+  submitFailsWith buyer disc (exerciseCmd offerCid acceptQuoteHeld) "untrusted distributor"
 
 -- The quote consumer rejects a quote older than its staleness bound: the quote
 -- was produced two hours ago and the offer admits at most one hour.
@@ -275,12 +311,13 @@ testQuoteConsumerRejectsStaleQuote = do
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "BTC/USD", price = 65000.0
     priceTime = producedAt, publishedAt = producedAt
+    expiresAt = addRelTime now (hours 3)
   offerCid <- submit seller $ createCmd QuoteTradeOffer with
     seller, buyer, feedId = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 1, maxPriceAge = hours 1
-    quoteCid = toInterfaceContractId @PublishedDataPoint quoteCid
+    quoteCid = toInterfaceContractId @DatapointProvider quoteCid
   Some disc <- queryDisclosure oracle quoteCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptQuoteTrade) "quote too stale"
+  submitFailsWith buyer disc (exerciseCmd offerCid acceptQuoteHeld) "quote too stale"
 
 -- The quote consumer rejects a fresh publication of a market that has stopped:
 -- published now, but pricing a pool that last changed thirteen hours ago.
@@ -293,12 +330,13 @@ testQuoteConsumerRejectsStoppedMarket = do
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "BTC/USD", price = 65000.0
     priceTime = addRelTime now (hours (-13)), publishedAt = now
+    expiresAt = addRelTime now (hours 3)
   offerCid <- submit seller $ createCmd QuoteTradeOffer with
     seller, buyer, feedId = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 1, maxPriceAge = hours 1
-    quoteCid = toInterfaceContractId @PublishedDataPoint quoteCid
+    quoteCid = toInterfaceContractId @DatapointProvider quoteCid
   Some disc <- queryDisclosure oracle quoteCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptQuoteTrade) "price too stale"
+  submitFailsWith buyer disc (exerciseCmd offerCid acceptQuoteHeld) "price too stale"
 
 -- The quote consumer rejects a quote that prices an instant after its own
 -- publication, so that a negative market age cannot read as fresh.
@@ -311,12 +349,13 @@ testQuoteConsumerRejectsPriceTimeAfterPublication = do
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "BTC/USD", price = 65000.0
     priceTime = addRelTime now (hours 2), publishedAt = now
+    expiresAt = addRelTime now (hours 3)
   offerCid <- submit seller $ createCmd QuoteTradeOffer with
     seller, buyer, feedId = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24, maxPriceAge = hours 24
-    quoteCid = toInterfaceContractId @PublishedDataPoint quoteCid
+    quoteCid = toInterfaceContractId @DatapointProvider quoteCid
   Some disc <- queryDisclosure oracle quoteCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptQuoteTrade) "price time after publication"
+  submitFailsWith buyer disc (exerciseCmd offerCid acceptQuoteHeld) "price time after publication"
 
 -- The two ages take separate bounds: a quote published within the last minute
 -- settles although its market last traded half an hour ago, because the buyer
@@ -331,13 +370,14 @@ testQuoteConsumerAcceptsQuietMarket = do
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "BTC/USD", price = 65000.0
     priceTime = lastTrade, publishedAt = now
+    expiresAt = addRelTime now (hours 3)
   offerCid <- submit seller $ createCmd QuoteTradeOffer with
     seller, buyer, feedId = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = minutes 1, maxPriceAge = hours 1
-    quoteCid = toInterfaceContractId @PublishedDataPoint quoteCid
+    quoteCid = toInterfaceContractId @DatapointProvider quoteCid
   Some disc <- queryDisclosure oracle quoteCid
   settlementCid <- submit (actAs buyer <> disclose disc) $
-    exerciseCmd offerCid AcceptQuoteTrade
+    exerciseCmd offerCid acceptQuoteHeld
   Some s <- queryContractId buyer settlementCid
   s.priceTime   === lastTrade
   s.publishedAt === now
@@ -352,13 +392,12 @@ testDataConsumerRejectsFutureDatedData = do
   now     <- getTime
   priceCid <- submit oracle $ createCmd PublishedPrice with
     oracle, assetPair = "BTC/USD", price = 65000.0
-    at = addRelTime now (hours 2)
+    at = addRelTime now (hours 2), expiresAt = addRelTime now (hours 3)
   offerCid <- submit seller $ createCmd TradeOffer with
     seller, buyer, assetPair = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24
-    priceDataCid = toInterfaceContractId @PublishedDataPoint priceCid
   Some disc <- queryDisclosure oracle priceCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptTrade) "data published in the future"
+  submitFailsWith buyer disc (exerciseCmd offerCid (acceptHeld priceCid)) "data published in the future"
 
 -- The quote consumer rejects a quote stamped in the future, the same future-age
 -- guard as the data-point consumer.
@@ -372,15 +411,16 @@ testQuoteConsumerRejectsFutureDatedQuote = do
   quoteCid <- submit oracle $ createCmd PriceQuote with
     oracle, feedId = "BTC/USD", price = 65000.0
     priceTime = producedAt, publishedAt = producedAt
+    expiresAt = addRelTime now (hours 3)
   offerCid <- submit seller $ createCmd QuoteTradeOffer with
     seller, buyer, feedId = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24, maxPriceAge = hours 24
-    quoteCid = toInterfaceContractId @PublishedDataPoint quoteCid
+    quoteCid = toInterfaceContractId @DatapointProvider quoteCid
   Some disc <- queryDisclosure oracle quoteCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptQuoteTrade) "quote published in the future"
+  submitFailsWith buyer disc (exerciseCmd offerCid acceptQuoteHeld) "quote published in the future"
 
 -- A quote is a data point at the quote schema, so the quote consumer is handed
--- publications that are valid `PublishedDataPoint`s but not quotes. `TestFeed`
+-- publications that are valid `DatapointProvider`s but not quotes. `TestFeed`
 -- carries `feedId`/`rate` under schema "1.0.0"; the offer rejects it on the
 -- schema before it ever tries to decode a price out of it.
 testQuoteConsumerRejectsNonQuoteSchema : Script ()
@@ -391,11 +431,69 @@ testQuoteConsumerRejectsNonQuoteSchema = do
   now    <- getTime
   feedCid <- submit oracle $ createCmd TestFeed with
     oracle, subscriber = oracle, feedId = "BTC/USD", rate = 65000.0, at = now
-    meta = emptyMetadata
+    expiresAt = addRelTime now (hours 1), meta = emptyMetadata
   offerCid <- submit seller $ createCmd QuoteTradeOffer with
     seller, buyer, feedId = "BTC/USD", quantity = 0.5
     expectedDistributor = oracle, maxQuoteAge = hours 24, maxPriceAge = hours 24
-    quoteCid = toInterfaceContractId @PublishedDataPoint feedCid
+    quoteCid = toInterfaceContractId @DatapointProvider feedCid
   Some disc <- queryDisclosure oracle feedCid
-  submitFailsWith buyer disc (exerciseCmd offerCid AcceptQuoteTrade)
+  submitFailsWith buyer disc (exerciseCmd offerCid acceptQuoteHeld)
     "not a quote publication"
+
+-- The data-point consumer is written for one payload schema and refuses a data
+-- point under any other, before reading a field: the quote producer's data point
+-- is authentic and from the trusted distributor, but it is a quote.
+testDataConsumerRejectsUnexpectedSchema : Script ()
+testDataConsumerRejectsUnexpectedSchema = do
+  oracle <- allocateParty "ExampleOracle"
+  seller <- allocateParty "Seller"
+  buyer  <- allocateParty "Buyer"
+  now    <- getTime
+  quoteCid <- submit oracle $ createCmd PriceQuote with
+    oracle, feedId = "BTC/USD", price = 65000.0, priceTime = now, publishedAt = now
+    expiresAt = addRelTime now (hours 1)
+  offerCid <- submit seller $ createCmd TradeOffer with
+    seller, buyer, assetPair = "BTC/USD", quantity = 0.5
+    expectedDistributor = oracle, maxQuoteAge = hours 24
+  Some disc <- queryDisclosure oracle quoteCid
+  submitFailsWith buyer disc (exerciseCmd offerCid (acceptHeld quoteCid))
+    "unexpected schema version"
+
+-- The push producer serves reads until its own `expiresAt` and refuses them
+-- after, though the contract is still active: the consumer's accept aborts with
+-- the provider's message.
+testDataConsumerRejectsExpiredPublication : Script ()
+testDataConsumerRejectsExpiredPublication = do
+  oracle <- allocateParty "ExampleOracle"
+  seller <- allocateParty "Seller"
+  buyer  <- allocateParty "Buyer"
+  now    <- getTime
+  priceCid <- submit oracle $ createCmd PublishedPrice with
+    oracle, assetPair = "BTC/USD", price = 65000.0
+    at = addRelTime now (hours (-2)), expiresAt = addRelTime now (hours (-1))
+  offerCid <- submit seller $ createCmd TradeOffer with
+    seller, buyer, assetPair = "BTC/USD", quantity = 0.5
+    expectedDistributor = oracle, maxQuoteAge = hours 24
+  Some disc <- queryDisclosure oracle priceCid
+  submitFailsWith buyer disc (exerciseCmd offerCid (acceptHeld priceCid))
+    "data point expired"
+
+-- A publication whose window ends before it begins is refused at creation, and
+-- so is an update to one.
+testPublicationExpiringBeforeItsTimeRefused : Script ()
+testPublicationExpiringBeforeItsTimeRefused = do
+  oracle <- allocateParty "ExampleOracle"
+  now    <- getTime
+  expectFailure
+    (trySubmit oracle $ createCmd PublishedPrice with
+       oracle, assetPair = "BTC/USD", price = 65000.0
+       at = now, expiresAt = addRelTime now (hours (-1)))
+    isPreconditionFailure "a publication expiring before its publication time"
+  priceCid <- submit oracle $ createCmd PublishedPrice with
+    oracle, assetPair = "BTC/USD", price = 65000.0, at = now
+    expiresAt = addRelTime now (hours 1)
+  expectFailure
+    (trySubmit oracle $ exerciseCmd priceCid UpdatePrice with
+       newPrice = 66000.0, newAt = addRelTime now (hours 2)
+       newExpiresAt = addRelTime now (hours 1))
+    isPreconditionFailure "an update expiring before its publication time"

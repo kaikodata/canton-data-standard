@@ -1,81 +1,151 @@
 -- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
--- | A reference consumer. It depends only on the interface package and names no
--- distributor's template, but is still written against a payload schema (the
--- `assetPair` and `price` keys below), so it works with any distributor
--- publishing that schema. The interface removes the package dependency;
--- agreeing on the payload schema is the separate step `schemaVersion` tracks.
+-- | A reference consumer, for both delivery models at once. It depends on the
+-- interface and types packages and nothing else: no distributor's package, and
+-- no library code. It reads a data point by exercising
+-- `DatapointProvider_Decode` on the pair a buyer hands it, a provider contract
+-- id and an `EncodedDatapoint`, so the same compiled choice settles off a
+-- contract holding its data point (an empty `EncodedDatapoint`) and off a
+-- provider authenticating a payload delivered off-ledger.
+--
+-- It is still written against a payload schema, the `assetPair` and `price`
+-- keys under schema "1.0.0", so it works with any distributor publishing that
+-- schema. The interface removes the package dependency; agreeing on the payload
+-- schema is the separate step `schemaVersion` tracks.
 module DataConsumer.Trading where
 
-import DataStandard.Codecs.Values (lookupField)
-import DataStandard.DataPointV1
-
+import qualified DA.TextMap as TM
 import DA.Time (RelTime, subTime)
 
--- | An offer to trade `quantity` of `assetPair` at whatever price the
--- referenced publication carries when the buyer accepts.
+import DataStandard.DataPointV1
+import DataStandard.TypesV1 (DataValue(..), Values)
+
+-- | The payload schema this consumer is written for: an `assetPair` text field
+-- and a `price` decimal field.
+priceSchemaVersion : Text
+priceSchemaVersion = "1.0.0"
+
+-- | An offer to trade `quantity` of `assetPair` at whatever price the data
+-- point the buyer supplies carries when the buyer accepts.
+--
+-- The offer names no provider contract. A push provider's contract id changes
+-- on every update, and a pull provider's payload changes while its contract
+-- does not, so the data point is chosen at acceptance and recorded on the
+-- settlement instead.
 template TradeOffer
   with
     seller       : Party
+      -- ^ The party offering the trade.
     buyer        : Party
+      -- ^ The counterparty, who accepts and supplies the data point.
     assetPair    : Text
+      -- ^ The feed the trade prices off, checked against the data point.
     quantity     : Decimal
+      -- ^ The quantity traded.
     expectedDistributor : Party
-      -- ^ The one distributor whose price the buyer accepts. The standard makes
-      -- the publication's `distributor` authentic; trusting that party is the
-      -- consumer's decision, so the buyer pins it here.
+      -- ^ The one distributor whose price the buyer accepts. The interface
+      -- refuses a `distributor` that does not sign the provider, which makes
+      -- the field authentic; trusting that party is the consumer's decision,
+      -- so the offer pins it here.
     maxQuoteAge : RelTime
-      -- ^ The largest age, now minus `publishedAt`, the buyer will settle on. A
-      -- publication has no replay bound of its own.
-    priceDataCid : ContractId PublishedDataPoint
-      -- ^ Any `PublishedDataPoint` publication, identified through the interface
-      -- rather than a concrete template.
+      -- ^ The largest age, now minus `publishedAt`, the buyer will settle on.
+      -- The provider enforces the data point's own `expiresAt`; this is the
+      -- consumer's own, tighter policy. The buyer supplies the data point, so
+      -- it can pick the most favourable one inside this window: keep it as
+      -- narrow as the trade allows.
   where
     signatory seller
     observer buyer
 
-    -- | Settle the trade at the published price, in the buyer's transaction.
-    -- The standard authenticates the distributor and says nothing about feed
-    -- identity or recency, so the buyer gates on all three: expected
-    -- distributor, expected feed, and an age within `maxQuoteAge`.
+    -- | Settle the trade at the data point's price, in the buyer's transaction.
+    -- The buyer exercises `DatapointProvider_Decode` as itself, so a provider
+    -- held by explicit disclosure reads as well as one the buyer is a
+    -- stakeholder of. The interface checks that the distributor signs the
+    -- provider, the provider enforces expiry, and neither says anything about
+    -- feed identity or recency, so the buyer
+    -- gates, in order, on the expected distributor, the expected schema, the
+    -- expected feed, a publication time not in the future, and an age within
+    -- `maxQuoteAge`.
     choice AcceptTrade : ContractId TradeSettlement
+      with
+        providerCid : ContractId DatapointProvider
+          -- ^ Any `DatapointProvider`, identified through the interface rather
+          -- than a concrete template.
+        encodedDatapoint : EncodedDatapoint
+          -- ^ Empty for a provider holding its data point; the payload to
+          -- authenticate for a pull provider.
+        extraArgs : ExtraArgs
+          -- ^ Passed through to the provider unchanged.
       controller buyer
       do
-        now <- getTime
-        v <- exercise priceDataCid PublishedDataPoint_Fetch with actor = buyer
-        publishedPair <- required "assetPair" (lookupField "assetPair" v.values)
-        assertMsg "asset pair mismatch" (publishedPair == assetPair)
+        v <- exercise providerCid DatapointProvider_Decode with
+          encodedDatapoint, extraArgs, actor = buyer
         assertMsg "untrusted distributor" (v.distributor == expectedDistributor)
+        assertMsg "unexpected schema version" (v.schemaVersion == priceSchemaVersion)
+        publishedPair <- requireText "assetPair" v.values
+        assertMsg "asset pair mismatch" (publishedPair == assetPair)
+        now <- getTime
         assertMsg "data published in the future" (v.publishedAt <= now)
         assertMsg "data too stale" (subTime now v.publishedAt <= maxQuoteAge)
-        price <- required "price" (lookupField "price" v.values)
+        price <- requireDecimal "price" v.values
         create TradeSettlement with
           seller, buyer, assetPair, quantity, price
           totalAmount = price * quantity
           distributor = v.distributor
-          priceAt     = v.publishedAt
+          publishedAt = v.publishedAt
+          expiresAt   = v.expiresAt
+          providerCid
+          encodedDatapoint
 
+    -- | Withdraw the offer before the buyer accepts it.
     choice CancelOffer : ()
       controller seller
       do pure ()
 
--- | The record of a settled trade, capturing which distributor's price was used
--- and when that price was produced.
+-- | The record of a settled trade: which distributor's data point was used,
+-- its validity window, and the `(providerCid, encodedDatapoint)` pair it was
+-- read from. That pair is the consumer's evidence: for a pull provider the
+-- encoded payload carries the distributor's proof of origin, checkable later
+-- without the provider contract still being active; for a held data point the
+-- encoded payload is empty and the contract id names the publication.
 template TradeSettlement
   with
     seller      : Party
+      -- ^ The party that offered the trade.
     buyer       : Party
+      -- ^ The party that accepted it and read the data point.
     assetPair   : Text
+      -- ^ The feed the trade priced off.
     quantity    : Decimal
+      -- ^ The quantity traded.
     price       : Decimal
+      -- ^ The price the trade settled at.
     totalAmount : Decimal
+      -- ^ `price * quantity`.
     distributor : Party
-    priceAt     : Time
+      -- ^ The distributor whose data point priced the trade.
+    publishedAt : Time
+      -- ^ When the distributor produced the data point.
+    expiresAt   : Time
+      -- ^ The data point's expiry, as the provider enforced it.
+    providerCid : ContractId DatapointProvider
+      -- ^ The provider the data point was read through.
+    encodedDatapoint : EncodedDatapoint
+      -- ^ What the buyer handed the provider.
   where
     signatory seller, buyer
 
--- | Read a field the consumer relies on, aborting when it is absent or has an
--- unexpected type.
-required : Text -> Optional a -> Update a
-required field = optional (abort ("published data missing field: " <> field)) pure
+-- | Read a text field the consumer relies on, aborting when it is absent or
+-- holds another type.
+requireText : Text -> Values -> Update Text
+requireText key values = case TM.lookup key values of
+  Some (DVText t) -> pure t
+  _ -> abort ("published data missing field: " <> key)
+
+-- | Read a decimal field the consumer relies on, aborting when it is absent or
+-- holds another type.
+requireDecimal : Text -> Values -> Update Decimal
+requireDecimal key values = case TM.lookup key values of
+  Some (DVDecimal d) -> pure d
+  _ -> abort ("published data missing field: " <> key)

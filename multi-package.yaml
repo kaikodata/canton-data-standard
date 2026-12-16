@@ -7,17 +7,15 @@
 packages:
 - ./interfaces/canton-data-standard-types-v1
 - ./interfaces/canton-data-standard-datapoint-v1
-- ./interfaces/canton-data-standard-distributor-key-v1
 - ./interfaces/canton-data-standard-codecs
 - ./examples/datapoint-producer
+- ./examples/signed-datapoint-producer
 - ./examples/datapoint-consumer
 - ./examples/quote-producer
 - ./examples/quote-consumer
 - ./examples/switching-distributor-direct
 - ./examples/switching-distributor-marketmaker
 - ./examples/switching-consumer
-- ./examples/distributor-key-producer
-- ./examples/distributor-key-consumer
 - ./tests-fixtures
 - ./tests
 - ./tests-codecs

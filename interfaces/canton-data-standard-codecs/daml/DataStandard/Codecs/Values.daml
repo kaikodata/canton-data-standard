@@ -88,6 +88,15 @@ instance FromDataValue InstrumentId where
   fromDataValue (DVInstrumentId i) = Some i
   fromDataValue _                  = None
 
+-- | A contract id of any template, carried as `DVContractId` through
+-- `coerceContractId`. Reading one back gives it at whichever template the
+-- caller asks for, unchecked: the `fetch` that follows is what checks it, and
+-- fails when the contract is of another template.
+instance ToDataValue (ContractId t) where toDataValue = DVContractId . coerceContractId
+instance FromDataValue (ContractId t) where
+  fromDataValue (DVContractId c) = Some (coerceContractId c)
+  fromDataValue _                = None
+
 instance ToDataValue DataValue where toDataValue = identity
 instance FromDataValue DataValue where fromDataValue = Some
 

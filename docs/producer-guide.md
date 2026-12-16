@@ -4,9 +4,9 @@ How to publish data that any consumer of the standard can read.
 
 ## What you implement
 
-An `interface instance` on a template you sign, and nothing beyond that. Your
-package takes `data-dependencies` on the standard's DARs; consumers never
-import your package.
+One `interface instance` of `DatapointProvider` on a template you sign, and
+nothing beyond that. Your package takes `data-dependencies` on the standard's
+DARs; consumers never import your package.
 
 ```yaml
 # daml.yaml
@@ -16,9 +16,11 @@ data-dependencies:
   - <path-to>/canton-data-standard-codecs-0.4.0.dar
 ```
 
-`types-v1` holds the types and nothing else. `insertField`, `emptyMetadata` and
-the other helpers that build a payload are in `canton-data-standard-codecs`,
-module `DataStandard.Codecs.Values`.
+`types-v1` holds the value types and `datapoint-v1` the interface. The codecs
+DAR is optional: it is a helper library, not part of the standard. `insertField`,
+`emptyMetadata` and the other helpers that build a payload are in its module
+`DataStandard.Codecs.Values`, and the reference signature scheme for the pull
+path is there too (see [The pull path](#the-pull-path)).
 
 The built DARs are committed under [`dars/`](../dars), and are also attached to
 each tagged release. Building from source with `dpm build --all` produces
@@ -32,6 +34,19 @@ version: each codecs version defines its own `ToDataValue` and `FromDataValue`
 classes, so a `ToDataValue` instance you write against one version is not an
 instance of another.
 
+The interface has one read choice, `DatapointProvider_Decode`, and its body
+calls a method you implement, `datapointProvider_decodeImpl`. That method is
+where your delivery model lives:
+
+- **Push.** Your contract holds the data point. The caller passes an empty
+  `EncodedDatapoint` and your method returns the view.
+- **Pull.** Your contract holds whatever authenticates your payloads, typically
+  a public key. The caller passes the payload and its proof of origin in an
+  `EncodedDatapoint`, in an encoding you define; your method authenticates it
+  and returns the view, or fails.
+
+A push implementation:
+
 ```daml
 import qualified DA.TextMap as TM
 import DataStandard.Codecs.Values (emptyMetadata, insertField)
@@ -43,36 +58,99 @@ template PublishedPrice
     assetPair : Text
     price     : Decimal
     at        : Time
+    expiresAt : Time
   where
     signatory oracle
+    ensure expiresAt >= at
 
-    interface instance PublishedDataPoint for PublishedPrice where
-      view = PublishedDataPointView with
-        distributor   = oracle
-        publishedAt   = at
-        schemaVersion = "1.0.0"
-        values        = insertField "assetPair" assetPair
-                      $ insertField "price"     price
-                        TM.empty
-        metadata      = emptyMetadata
+    interface instance DatapointProvider for PublishedPrice where
+      view = DatapointProviderView with
+        distributor = oracle
+        datapoint   = Some (priceDatapoint this)
+      datapointProvider_decodeImpl _ arg = decodeHeld (priceDatapoint this) arg
+
+priceDatapoint : PublishedPrice -> DatapointView
+priceDatapoint p = DatapointView with
+  distributor   = p.oracle
+  publishedAt   = p.at
+  expiresAt     = p.expiresAt
+  schemaVersion = "1.0.0"
+  values        = insertField "assetPair" p.assetPair
+                $ insertField "price"     p.price
+                  TM.empty
+  metadata      = emptyMetadata
+
+decodeHeld : DatapointView -> DatapointProvider_Decode -> Update DatapointView
+decodeHeld dp arg = do
+  assertMsg "push data point takes no encoded payload"
+    (TM.null arg.encodedDatapoint.encodedValues)
+  now <- getTime
+  assertMsg "data point expired" (now <= dp.expiresAt)
+  pure dp
 ```
 
 The full producer is [`examples/datapoint-producer`](../examples/datapoint-producer).
 
-| View field | Meaning |
+| `DatapointView` field | Meaning |
 |---|---|
-| `distributor` | You, the party consumers decide to trust. |
+| `distributor` | You, the party consumers decide to trust. Always a party that signs the provider contract, never a value read from a payload: the read choice refuses any other. |
 | `publishedAt` | When the data was produced, which is not necessarily when the contract was created. Consumers use it for staleness checks. |
+| `expiresAt` | The instant after which the data point is no longer served. Mandatory in both delivery models. |
 | `schemaVersion` | Semantic version of your `values` schema. |
 | `values` | The payload: field names to typed values, scalar or structured. |
 | `metadata` | Additive annotations under DNS-prefixed keys. |
+
+What every implementation owes its consumers, whichever model it uses:
+
+- Fail once ledger time is past `expiresAt`. The boundary instant itself is
+  still served. A consumer relies on this and does not re-check expiry.
+- Return a signatory of your contract as `distributor`. The read choice
+  checks it and fails on any other party, so a provider operated for you
+  under another party's signature cannot publish in your name. Nothing in a
+  payload may choose it.
+- Fail on input you do not understand instead of ignoring it. The reference
+  push producer refuses a non-empty `EncodedDatapoint`.
+- Keep the choice a read. It runs your code with the reader's authority, which
+  consumers accept because they already trust you for the data. Do not use that
+  authority for anything the reader did not ask for, and document anything the
+  choice does beyond reading.
+
+`DatapointProviderView` is the interface view, the part off-ledger readers see
+without exercising a choice. It carries `distributor` and, for a contract that
+holds its data point, `datapoint = Some view`. A pull provider publishes
+`datapoint = None`.
+
+`DatapointProvider_Decode` also takes `extraArgs : ExtraArgs`, a `context` map
+and a `meta` map modelled on the token standard's. It is how a caller hands
+your implementation anything further it needs without the interface changing.
+The reference implementations read nothing from it. If yours does, document the
+keys, and serve the context from your off-ledger API next to the payload.
+
+The context can carry a contract id, as a `DVContractId`, which is how an
+implementation reads a contract the caller holds: a subscription or an
+entitlement a read is gated on, for instance. A provider contract is shared by
+every reader, so who may read it is decided per read, from what the caller
+hands over. Your implementation `coerceContractId`s the value to your own
+template and `fetch`es it; a contract of another template fails the `fetch`,
+and you check that what it records is the reader's (its subscriber is the
+choice's `actor`). The caller submits that contract as a disclosed contract
+when it is not a stakeholder of it, and your off-ledger API serves the
+disclosure next to the context.
 
 ## The `values` payload
 
 `Values` maps field names to `DataValue`: the scalars `Int`, `Decimal`, `Text`,
 `Time`, `Date`, `RelTime`, `Bool`, the identifiers `Party` and `InstrumentId`, a
-null (`DVNull`), plus an ordered list and a string-keyed map. Lists and maps
-nest, so a structured payload such as an index's constituents is expressible.
+contract id (`DVContractId`), a null (`DVNull`), plus an ordered list and a
+string-keyed map. Lists and maps nest, so a structured payload such as an
+index's constituents is expressible.
+
+A signed payload never carries a contract id. Inside a transaction a contract
+id has no text form, so it has no structural hash: hashing a value that holds
+one fails, and a pull provider using the library refuses such a payload with
+`"a contract id has no structural hash: a signed payload cannot carry one"`.
+A contract id belongs in a choice context, which is never signed, or in a data
+point a contract holds.
 
 Carry a field your source gives as a calendar date, such as a bond's maturity
 date or an index level's date, as a `Date` rather than as a `Time` at midnight
@@ -94,12 +172,12 @@ values = insertField "instrument" instrument
        $ insertField "price" price TM.empty
 ```
 
-The set is closed because the pull path reconstructs payloads on-ledger to
-check a signature, which needs one encoding per value. It lives in
-`canton-data-standard-types-v1`, which is never upgraded: widening the set
-takes a new types package and a new `PublishedDataPoint` built on it, which
-producers and consumers adopt together, since a reader built against an older
-version aborts on a constructor it does not know.
+The set is closed so that every value has one meaning for every reader, and so
+that a distributor signing payloads off-ledger can give each value a single
+encoding. It lives in `canton-data-standard-types-v1`, which is never upgraded:
+widening the set takes a new types package and a new `DatapointProvider` built
+on it, which producers and consumers adopt together, since a reader built
+against an older version aborts on a constructor it does not know.
 
 ### Optional fields: absent or `DVNull`
 
@@ -124,10 +202,9 @@ payloads, and they hash differently:
 ```
 
 A map hashes its entries, so the second payload has one more than the first. If
-you sign one form and a consumer rebuilds the payload in the other to check the
-signature, verification fails even though neither side is wrong by its own
-reading. **For every optional field, your schema must state which of the two
-forms it uses**, and you must emit that form every time. Use `DVNull` when the
+you sign one form and serve the other, your own verification fails. **For every
+optional field, your schema must state which of the two forms it uses**, and
+you must emit that form every time. Use `DVNull` when the
 consumer should know the field was asked for and had no value, and leave the key
 out when the field is simply not part of this publication. Changing a field's
 form is a type change, so it takes a major `schemaVersion`.
@@ -178,29 +255,29 @@ widen a view.
 
 ## Publishing a price quote
 
-A quote is not a separate interface. It is a `PublishedDataPoint` whose payload
-carries `feedId`, `price` and `priceTime`, published under the schema
-`quote-1`. `DataStandard.Codecs.Quote` gives you the record and the encoder, so
-you never spell the three field names out yourself:
+A quote is not a separate interface. It is a data point whose payload carries
+`feedId`, `price` and `priceTime`, published under the schema `quote-1`.
+`DataStandard.Codecs.Quote` gives you the record and the encoder, so you never
+spell the three field names out yourself:
 
 ```daml
 import DataStandard.Codecs.Quote (Quote(..), quoteSchemaVersion, quoteToValues)
 
-interface instance PublishedDataPoint for PriceQuote where
-  view = PublishedDataPointView with
-    distributor   = oracle
-    publishedAt
-    schemaVersion = quoteSchemaVersion
-    values        = quoteToValues Quote with feedId; price; priceTime
-    metadata      = emptyMetadata
+DatapointView with
+  distributor   = oracle
+  publishedAt
+  expiresAt
+  schemaVersion = quoteSchemaVersion
+  values        = quoteToValues Quote with feedId; price; priceTime
+  metadata      = emptyMetadata
 ```
 
 `price` is a reference price with no trade size attached: it says nothing about
 what a trade of a given size would fill at, and on a thin venue the two can be
 far apart. Document how you derive it — a mid, a last trade, an index, which
 venues — as a `metadata` entry, so a consumer knows what it is valuing against.
-On the pull path there is no `metadata` to put it in; see
-[The pull path](#the-pull-path).
+The reference pull provider returns no `metadata`, because its signed envelope
+does not cover one; see [The pull path](#the-pull-path).
 A price executable at a given size is a different datum and belongs under a
 schema of its own.
 
@@ -229,10 +306,14 @@ Refresh is archive-and-replace: a consuming choice that creates the replacement
 contract id then fails fast instead of silently reading stale data. Revocation
 is the same operation without a replacement.
 
+Every data point has an `expiresAt`, and the read choice refuses it afterwards.
+Archive a publication once it has expired: nothing can read it any more, so a
+contract left active only costs storage on every participant that holds it.
+
 ## Reaching consumers
 
-A consumer can only read a contract it can see, and there are two ways to make
-one visible.
+A consumer can only exercise a choice on a contract it can see, and there are
+two ways to make one visible.
 
 **Explicit disclosure.** Hand the consumer the contract's `template_id`,
 `contract_id` and `created_event_blob` off-ledger, over your own API or feed,
@@ -240,58 +321,122 @@ and it attaches them to its command submission. See
 [explicit contract disclosure](https://docs.canton.network/appdev/deep-dives/explicit-contract-disclosure).
 Disclosure is tamper-evident, because a contract id is a hash of the contract's
 contents, and it costs the same whether one consumer reads a publication or a
-thousand do. The consumer reads through the interface's `_Fetch` choice, since
-it is not a stakeholder.
+thousand do. The consumer reads through `DatapointProvider_Decode`, which it
+controls as `actor`, since it is not a stakeholder.
 
-**Observers.** Naming consumers as observers makes them stakeholders: they can
-`fetch` directly, and the publication reaches their participant's active
-contract set, which is what a query store such as PQS indexes. The cost is that
-the publication is stored and streamed per observer, so it grows with the
-audience. Use it when the audience is small and known, or when consumers need
-to discover publications by query rather than be handed contract ids.
+**Observers.** Naming consumers as observers makes them stakeholders: the
+publication reaches their participant's active contract set, which is what a
+query store such as PQS indexes, with the data point in the interface view. The
+cost is that the publication is stored and streamed per observer, so it grows
+with the audience. Use it when the audience is small and known, or when
+consumers need to discover publications by query instead of being handed
+contract ids.
+
+Whichever you choose, serve the consumer the pair it needs to read a data
+point: the provider's contract id (with its disclosure) and the
+`EncodedDatapoint` to pass, which is empty on the push path.
+
+As the signatory of the provider contract you are an informee of every
+`DatapointProvider_Decode` exercised on it: your participant sees the actor,
+the choice arguments and the result. On the pull path the arguments include the
+payload, so you learn which data point each reader used and when. You do not
+see the reader's surrounding transaction.
 
 ## The pull path
 
 Everything above pushes data onto the ledger. The pull path publishes nothing
-per payload: you sign the payload off-ledger with an ECDSA key, hand the signed
-bytes to consumers over your own channel, and publish a single long-lived
-contract implementing `DistributorKey` (from
-`canton-data-standard-distributor-key-v1`) that holds your public key, the
-`secp256k1`/`SHA-256` method pair, and the codec id your signatures cover.
-Write the pair exactly as `"secp256k1"` and `"SHA-256"`: `verifyDataPoint`
-refuses a key declaring any other value.
-Reads never archive it, so no number of consumers verifying concurrently can
-contend.
+per payload: you sign each payload off-ledger, hand it to consumers over your
+own channel, and publish a single long-lived contract implementing
+`DatapointProvider` whose decode method authenticates a payload and returns its
+view. Reads never archive it, so no number of consumers reading concurrently
+can contend.
 
-What you sign is the structural hash of the payload, computed by
-`canton-data-standard-codecs`, under the codec id your key advertises. A new key
-advertises `v3-datapoint-hash` (`v3DataPointHashCodecId`). There is one
-envelope, quotes included: `DataStandard.Codecs.Quote.signedQuote` builds the
-`SignedDataPoint` for a quote, and it is signed and verified exactly as any
-other payload is. The envelope commits to a validity window (`publishedAt`,
-`expiresAt`); `expiresAt` is the only replay bound the standard defines, so a
-captured payload and signature stop verifying once it lapses.
+The standard does not define how you sign. The key, the signature scheme, the
+hash and the wire encoding of an `EncodedDatapoint` are yours, inside your
+implementation, and you can change them by upgrading your package without any
+consumer rebuilding. A consumer sees one thing: the choice returned a view, or
+it failed.
 
-The hash you sign is `signingHash v3DataPointHashCodecId payload`: the
+What your implementation must get right:
+
+- Authenticate before you return. A payload that does not verify fails the
+  choice.
+- Bind a validity window into what you sign, and fail once ledger time is past
+  `expiresAt`. A signed payload is a bearer token, and `expiresAt` is what stops
+  a captured one from being replayed for ever.
+- Bind `schemaVersion` into what you sign, so authentic values cannot be
+  re-presented under another schema.
+- Take `distributor` from your contract, not from the payload.
+
+### The reference implementation
+
+[`examples/signed-datapoint-producer`](../examples/signed-datapoint-producer)
+is a complete pull provider built on `canton-data-standard-codecs`. You may use
+the library as it is, fork it, or ignore it. Nothing below is part of the
+standard.
+
+```daml
+import DataStandard.Codecs.Encoded (decodeSignedDataPoint)
+import DataStandard.Codecs.Envelope (v3DataPointHashCodecId)
+import DataStandard.Codecs.Verify (verifyDataPoint)
+
+interface instance DatapointProvider for SignedDatapointProvider where
+  view = DatapointProviderView with distributor; datapoint = None
+  datapointProvider_decodeImpl _ arg = decodeSigned distributor publicKey arg
+
+decodeSigned : Party -> Text -> DatapointProvider_Decode -> Update DatapointView
+decodeSigned distributor publicKey arg = do
+  now <- getTime
+  (payload, signature) <- either abort pure
+    (decodeSignedDataPoint arg.encodedDatapoint.encodedValues)
+  verified <- either abort pure
+    (verifyDataPoint distributor publicKey v3DataPointHashCodecId now payload signature)
+  pure DatapointView with
+    distributor
+    publishedAt   = verified.publishedAt
+    expiresAt     = verified.expiresAt
+    schemaVersion = verified.schemaVersion
+    values        = verified.values
+    metadata      = emptyMetadata
+```
+
+The template holds a secp256k1 public key. Off-ledger you sign a
+`SignedDataPoint` (`publishedAt`, `expiresAt`, `schemaVersion`, `values`) and
+serve it, with the signature, as the map `encodeSignedDataPoint` produces:
+
+| `encodedValues` key | Value |
+|---|---|
+| `publishedAt` | `DVTime` |
+| `expiresAt` | `DVTime` |
+| `schemaVersion` | `DVText` |
+| `values` | `DVMap`, the payload |
+| `signature` | `DVText`, hex-encoded DER ECDSA |
+
+`decodeSignedDataPoint` is strict: exactly these five keys at these types
+(`"missing field: <name>"`, `"wrong type for field: <name>"`,
+`"unexpected field: <name>"`), so a payload cannot name its own distributor.
+`verifyDataPoint` then fails, in this order, with `"unsupported payload codec"`,
+`"published after expiry"`, `"payload expired"` or `"invalid signature"`.
+
+What you sign is the structural hash of the payload under the codec id
+`v3-datapoint-hash`: `signingHash v3DataPointHashCodecId payload`, the
 envelope's root hash (`hashSignedDataPoint`) wrapped in a variant tagged with
-the codec id, `sha256("v3-datapoint-hash|1|<root>")`. The tag is domain
-separation. A signature over it cannot be presented as a signature in another
-protocol that uses the same key, or the reverse, as long as that protocol never
-hashes a string starting with this tag. A consumer can check that you publish
-under v3 from the key's advertised codec, which it cannot do for a policy of
-keeping the key dedicated. A v2 key signs the bare root and gets no such
-protection.
+the codec id, `sha256("v3-datapoint-hash|1|<root>")`. A quote is signed the
+same way: `DataStandard.Codecs.Quote.signedQuote` builds its `SignedDataPoint`.
 
-The tag sits in the hash's input, not in the 32 bytes the key signs, so it does
-not protect against a protocol that signs any 32-byte digest its caller
-supplies: a caller could hand that protocol a v3 signing hash and get back a
-valid data point signature. Never let a key published under v3 serve such a
-protocol.
+The tag is domain separation. A signature over it cannot be presented as a
+signature in another protocol that uses the same key, or the reverse, as long
+as that protocol never hashes a string starting with this tag. The tag sits in
+the hash's input, not in the 32 bytes the key signs, so it does not protect
+against a protocol that signs any 32-byte digest its caller supplies: a caller
+could hand that protocol a v3 signing hash and get back a valid data point
+signature. Never let a key used here serve such a protocol.
 
 An off-ledger signer needs only SHA-256, lowercase hex, string joins and the
 scalar rendering rules; the signature itself is ECDSA over the SHA-256 of the
-signing hash's decoded bytes. The golden vectors in `tests-codecs` are the
-normative record of the scheme.
+signing hash's decoded bytes. The golden vectors in `tests-codecs` pin the
+library's hashes, and `tests-crypto` checks signatures made by signers written
+in Python and in Go.
 
 Each scalar hashes as a variant of one field under its tag,
 `sha256("<tag>|1|<h>")`, where `h` is the lowercase-hex SHA-256 of the
@@ -317,37 +462,46 @@ same APIs name each `DataValue` by its constructor, as in
 `{"tag": "DVText", "value": "BTC"}`. A producer that submitted the `AV*` tags
 before 0.4.0 changes them to `DV*`; its hashes do not change.
 `DataStandard.Codecs.StructuralHash` documents the compound values,
-`DVInstrumentId`, `DVNull`, lists and maps.
+`DVInstrumentId`, `DVNull`, lists and maps. `DVContractId` has no tag and no
+rendering: it has no hash, and an off-ledger signer refuses to sign a payload
+holding one.
 
-Keys published under the previous codec id, `v2-datapoint-hash`
-(`v2DataPointHashCodecId`, the value `dataPointHashCodecId` held up to 0.3.0),
-sign the bare root hash with no tag. They still verify during the transition,
-but a new key should advertise `v3-datapoint-hash`. The codecs package names
-each id separately and no longer has a default, so code that publishes a key
-states which codec its signer implements: change it only together with the
-signer. Moving a key between codecs is a rotation: publish the new key with the
-new codec id and archive the old one, since a signer that changed codec under a
-published key would have its signatures refused.
+The library also still verifies `v2-datapoint-hash`
+(`v2DataPointHashCodecId`), which signs the bare root hash with no tag, for
+implementations that have signers on it. The reference provider pins v3. An
+implementation that moves between codecs does so together with its signer, as
+a key rotation.
 
-A `SignedDataPoint` carries `publishedAt`, `expiresAt`, `schemaVersion` and
-`values` only. There is no `metadata`, because it is not signed, so the standard
-defines no channel on the pull path for how a price is derived. If you sign
-quotes, document the methodology out of band, next to your key or feed
-documentation, so a consumer valuing against your `price` knows whether it is a
-mid, a last trade or an index.
+The reference envelope carries no `metadata`, because it is not signed, so the
+reference provider returns an empty one. If you sign quotes this way, document
+the methodology out of band, next to your feed documentation, so a consumer
+valuing against your `price` knows whether it is a mid, a last trade or an
+index. An implementation of your own may sign and return metadata.
 
-The standard defines no on-ledger verification choice: a consumer calls
-`verifyDataPoint` from its own choice against your disclosed
-`DistributorKey`. See
-[`examples/distributor-key-producer`](../examples/distributor-key-producer) for
-the key publication and rotation, and the [consumer guide](consumer-guide.md)
-for the verifying side.
+Two limits of the reference scheme, both documented in
+[SECURITY.md](../SECURITY.md):
 
-Key rotation is archive-and-replace on the key contract (the example ships a
-`RotateKey` choice). Payloads signed under the old key stop verifying once it
-is archived, because consumers can no longer read it.
+- The signed envelope carries no distributor, so nothing binds your key to your
+  party. A party that copies your public key into a provider of its own serves
+  your payloads under its own name, and its consumers read data you signed as
+  if it were its. Your consumers are not affected: they pin your party, and the
+  read choice refuses a provider you do not sign. If attribution matters to
+  you, sign your party into each payload in an implementation of your own, and
+  refuse a payload that names another party.
+- A time hashes in milliseconds, and `decodeSignedDataPoint` accepts a finer
+  `DVTime`. Whoever submits a payload can therefore change the part of
+  `publishedAt`, `expiresAt` or a nested time below the millisecond without
+  breaking the signature. A payload stays readable for less than a millisecond
+  past the `expiresAt` you signed, and the `EncodedDatapoint` a consumer stores
+  can differ from yours below the millisecond. Sign whole milliseconds, as the
+  table says.
 
-Charging for pulled data and recording durable verification receipts are not
-part of the standard. They are product concerns layered on top: a product
-template can hold the key, publish the `DistributorKey` view, and settle a fee
-in its own choice.
+Key rotation is archive-and-replace on the provider contract (the example ships
+a `RotateKey` choice). Payloads signed under the old key stop being readable
+once it is archived, and consumers need the new contract id and its disclosure.
+
+Charging for pulled data and recording durable receipts are not part of the
+standard. They are product concerns: because the read choice runs your
+implementation, a product can check an entitlement or record a receipt inside
+it, and it documents for its consumers what the choice does with their
+authority.

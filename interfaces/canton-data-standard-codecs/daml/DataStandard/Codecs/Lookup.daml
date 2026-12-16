@@ -57,6 +57,9 @@ instance ExpectedType Party where expectedType _ = "Party"
 instance ExpectedType InstrumentId where expectedType _ = "InstrumentId"
 instance ExpectedType Date where expectedType _ = "Date"
 instance ExpectedType RelTime where expectedType _ = "RelTime"
+-- The template is not named: a `DVContractId` does not record one, so
+-- `dataValueType` names every contract id `ContractId` alike.
+instance ExpectedType (ContractId t) where expectedType _ = "ContractId"
 instance ExpectedType DataValue where expectedType _ = "DataValue"
 
 instance ExpectedType a => ExpectedType [a] where
@@ -102,6 +105,7 @@ shapeOf v = case v of
   DVInstrumentId _ -> Scalar "InstrumentId"
   DVDate _ -> Scalar "Date"
   DVRelTime _ -> Scalar "RelTime"
+  DVContractId _ -> Scalar "ContractId"
   DVNull -> NullShape
   DVList xs -> ListOf (elements xs)
   DVMap m -> MapOf (elements (map snd (TM.toList m)))

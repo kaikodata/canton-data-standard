@@ -35,7 +35,7 @@ make ci             # headers-check, build, validate, test and dars-check
 ```
 
 Run `make ci` before opening a pull request. If your change affects an
-interface package, run `make dars` and commit the refreshed DARs together with
+interface package or the codecs package, run `make dars` and commit the refreshed DARs together with
 the source. `dars-check` fails CI when the committed DARs and the source drift
 apart.
 
@@ -47,15 +47,18 @@ apart.
   ordering, a constraint an implementer has to honour. Keep them short, and do
   not restate the code or repeat the guides in `docs/`.
 - The publishing party is the `distributor`, in every view and throughout the
-  prose. Earlier drafts said "provider"; do not reintroduce it.
+  prose. "Provider" names the contract that implements `DatapointProvider`,
+  never the party.
 - A breaking change to an interface is a new `-v2` package, not an edit to a
   released `-v1`. See the versioning policy in the [README](README.md).
-- All executable code lives in the `canton-data-standard-codecs` utility
-  package, none of it in an interface package. An interface package holds
-  views and one-line fetch choices: it can never be upgraded, so any code in
-  it would be unfixable. The codecs package is built with
-  `--force-utility-package`, which makes any two of its versions
-  SCU-compatible, so bug fixes there are ordinary version bumps.
+- The interface package holds types and a choice whose body is one call into
+  the distributor's implementation. It can never be upgraded, so any logic in
+  it would be unfixable. It names no key, signature scheme, hash or codec id:
+  those belong to a distributor's implementation.
+- Shared library code lives in the `canton-data-standard-codecs` utility
+  package. It is built with `--force-utility-package`, which makes any two of
+  its versions SCU-compatible, so bug fixes there are ordinary version bumps.
+  It is reference material, not part of the standard.
 - `canton-data-standard-types-v1` holds the types the interface views are
   built from, and nothing else. It is never smart-contract-upgraded and has no
   `upgrades:` baseline: treat a change to it as a change to every interface

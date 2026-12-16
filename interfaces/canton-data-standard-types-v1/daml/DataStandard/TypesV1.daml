@@ -2,24 +2,24 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- | Shared value types for the Data Standard's payloads. The
--- `PublishedDataPoint` interface is built from them, as are the applications
--- implementing or consuming the interfaces.
+-- `DatapointProvider` interface is built from them, as are the applications
+-- implementing or consuming it.
 --
 -- This package is never smart-contract-upgraded, like the interface packages.
 -- An interface's view types are part of its identity, so a new version of this
 -- package means a new version of every interface built on it, and a breaking
 -- change is a new `-v2` package rather than an upgrade in place.
 --
--- It holds type definitions and nothing else. The code that builds and reads
--- these types, from `insertField` and `lookupField` to the hash and signature
--- checks, is in the `canton-data-standard-codecs` utility package
--- (`DataStandard.Codecs.Values` for the payload helpers), where it can be fixed
--- without changing this package.
+-- It holds type definitions and nothing else, counting `DataContract`: an
+-- interface with no methods and an empty view, declared only so that a contract
+-- id of any template has one type to be carried at. Code that builds and reads
+-- these types is library code in other packages, where it can be fixed without
+-- changing this one.
 --
 -- Only types an interface view or an on-ledger record needs live here. A price
--- quote is not one of them: it is a `Values` payload like any other, and the
--- `Quote` record that makes one convenient to build and read is implementor
--- code in `DataStandard.Codecs.Quote`, not part of what defines an interface.
+-- quote is not one of them: it is a `Values` payload like any other, and a
+-- typed record that makes one convenient to build and read is library code, not
+-- part of what defines an interface.
 module DataStandard.TypesV1 where
 
 import DA.TextMap (TextMap)
@@ -29,9 +29,8 @@ import DA.Time (RelTime)
 -- scalars and a null, plus an ordered list and a string-keyed map, so a
 -- structured payload such as an index's constituents is expressible. The
 -- standard decides which constructors exist; a distributor cannot add one.
--- Closing the set gives every value a single canonical hash, which is what the
--- pull path relies on when it reconstructs a payload on-ledger to check a
--- signature.
+-- Closing the set means every consumer can read every payload, whichever
+-- distributor produced it and however it was delivered.
 data DataValue
   = DVInt Int
   | DVDecimal Decimal
@@ -46,12 +45,38 @@ data DataValue
   | DVNull
     -- ^ A field the payload carries with no value: the source was asked for it
     -- and has none. An absent key says the payload does not carry the field at
-    -- all. The two hash differently, so a schema fixes which one an optional
-    -- field uses.
+    -- all. The two are different payloads, so a schema fixes which one an
+    -- optional field uses.
   | DVRelTime RelTime
     -- ^ A duration, such as a funding interval or a tenor, rather than an
     -- instant: an offset from no particular time.
+  | DVContractId DataContractId
+    -- ^ A reference to a contract of any template, as the token standard's
+    -- `AV_ContractId` carries one. It is what lets a choice context hand an
+    -- implementation a contract to read, such as the subscription or
+    -- entitlement a pull read is gated on, which the caller then submits as a
+    -- disclosed contract. A contract id has no text form inside a transaction,
+    -- so it has no structural hash: a signed payload never carries one, and
+    -- hashing one fails.
   deriving (Eq, Show)
+
+-- | A reference to some contract id, of whatever template. Convert from and to
+-- it with `coerceContractId`; a `fetch` at the wrong template fails, so a
+-- reference of the wrong type is refused when it is read rather than accepted.
+type DataContractId = ContractId DataContract
+
+-- | The type contract ids are carried at in `DVContractId`. It mirrors the
+-- token standard's `Splice.Api.Token.MetadataV1.AnyContract`, and is named
+-- apart from it, as `DataValue` is from `AnyValue`, so the two can be in scope
+-- together; converting between their contract ids is a `coerceContractId`. No
+-- template is expected to implement it: use it only in the form
+-- `ContractId DataContract`, through `coerceContractId`, and never through
+-- `fetchFromInterface` or another function that checks the template
+-- implements it.
+interface DataContract where viewtype DataContractView
+
+-- | Not used. See `DataContract`.
+data DataContractView = DataContractView {}
 
 -- | A globally unique identifier for an instrument, so a payload can name the
 -- asset it prices in the form a lending venue or any other token-standard
@@ -73,61 +98,6 @@ data InstrumentId = InstrumentId with
 -- exposing the payload identifies.
 type Values = TextMap DataValue
 
--- | The record a consumer reconstructs and hands to `verifyDataPoint`: exactly
--- the fields the distributor signed off-ledger. The signature travels beside
--- it, since it is taken over the hash of these fields and so cannot cover
--- itself.
---
--- It lives in this data-only package rather than in the codec library so that
--- every distributor and consumer names one shape for a signed payload, and so a
--- template may store it: a utility package's types are not serializable. A
--- signed quote is one of these, carrying the quote's fields in `values` under
--- the `DataStandard.Codecs.Quote` encoding.
-data SignedDataPoint = SignedDataPoint with
-    publishedAt : Time
-      -- ^ When the distributor produced and signed the data point. Same meaning
-      -- as `PublishedDataPointView.publishedAt`.
-    expiresAt : Time
-      -- ^ The instant after which the payload is refused; the boundary instant
-      -- itself is still accepted. This is the standard's only replay defence: a
-      -- captured (payload, signature) pair stops verifying once it lapses. Must
-      -- be at or after `publishedAt`.
-    schemaVersion : Text
-      -- ^ Semantic version of the `values` schema, as in
-      -- `PublishedDataPointView.schemaVersion`. Signed, so a replayer cannot
-      -- re-present authentic values under a different schema.
-    values : Values
-      -- ^ The payload, as in `PublishedDataPointView.values`. The structural
-      -- hash walks it in key-sorted order, so the same payload always hashes
-      -- alike.
-  deriving (Eq, Show)
-
--- | What `verifyDataPoint` returns on success. It has no contract id: a
--- consumer uses the result in the same transaction and records whatever its own
--- templates need. The leading fields mirror `PublishedDataPointView`, so code
--- reading a verified payload matches code reading a pushed one; the trailing
--- three are the evidence needed to reproduce the check off-ledger. There is no
--- `metadata` field: metadata is an envelope annotation the distributor does not
--- sign, and so cannot be authenticated.
-data VerifiedDataPoint = VerifiedDataPoint with
-    distributor : Party
-      -- ^ The distributor whose key validated the signature, taken from the key
-      -- and never from the payload.
-    publishedAt : Time
-      -- ^ From the verified payload.
-    schemaVersion : Text
-      -- ^ From the verified payload.
-    values : Values
-      -- ^ The authenticated key/value payload.
-    canonicalHash : Text
-      -- ^ The structural root hash the signature committed to, hex-encoded.
-      -- Also the durable join key for anything referencing this verification.
-    signature : Text
-      -- ^ The verified signature, hex-encoded DER ECDSA.
-    publicKey : Text
-      -- ^ The key the signature verified against.
-  deriving (Eq, Show)
-
 -- | Extensibility metadata, present on every view. It is the channel for
 -- additive evolution: a distributor attaches new annotations as entries here
 -- instead of changing a view's shape, and a consumer ignores keys it does not
@@ -136,4 +106,5 @@ data VerifiedDataPoint = VerifiedDataPoint with
 -- because on-ledger data is costly.
 data Metadata = Metadata with
     values : TextMap Text
+      -- ^ Key-value pairs of metadata entries.
   deriving (Eq, Show)

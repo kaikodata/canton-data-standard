@@ -3,10 +3,10 @@
 
 -- | A reference distributor for the switching demonstration: a structurally
 -- different oracle. It stores a bid and an ask rather than a price and derives
--- the mid for the view, but implements the same interface as
--- `SwitchingDistributorDirect.Oracle` and exposes a view a consumer reads
+-- the mid for its data point, but implements the same interface as
+-- `SwitchingDistributorDirect.Oracle` and returns a data point a consumer reads
 -- identically. It publishes the mid under the same `assetPair`/`price` keys and
--- adds `bid`/`ask` beside them, which a consumer reading only the two ignores —
+-- adds `bid`/`ask` beside them, which a consumer reading only the two ignores,
 -- which is what shows the consumer is decoupled from how the data is stored and
 -- not only from which party publishes it.
 module SwitchingDistributorMarketMaker.Oracle where
@@ -17,8 +17,8 @@ import DataStandard.Codecs.Values (insertField)
 import DataStandard.DataPointV1
 import DataStandard.TypesV1
 
--- | A published two-sided market for a single feed; the view exposes the mid.
--- No observers, as with the direct distributor.
+-- | A published two-sided market for a single feed; its data point carries the
+-- mid. No observers, as with the direct distributor.
 template MarketMakerQuote
   with
     oracle      : Party
@@ -26,32 +26,36 @@ template MarketMakerQuote
     assetPair   : Text
       -- ^ The feed, under the key the payload uses.
     bid         : Decimal
+      -- ^ The best bid.
     ask         : Decimal
+      -- ^ The best ask.
     publishedAt : Time
       -- ^ When the market was produced.
+    expiresAt   : Time
+      -- ^ The instant after which a read of this market is refused; the
+      -- boundary instant itself is still accepted.
   where
     signatory oracle
+    ensure expiresAt >= publishedAt
 
-    interface instance PublishedDataPoint for MarketMakerQuote where
-      view = PublishedDataPointView with
-        distributor   = oracle
-        publishedAt
-        schemaVersion = "1.1.0"
-        values        = insertField "assetPair" assetPair
-                      $ insertField "price"     (mid bid ask)
-                      $ insertField "bid"       bid
-                      $ insertField "ask"       ask
-                        TM.empty
-        metadata      = Metadata with
-          values = TM.fromList [("examplemarketmaker.com/source", "reference-implementation")]
+    interface instance DatapointProvider for MarketMakerQuote where
+      view = DatapointProviderView with
+        distributor = oracle
+        datapoint   = Some (marketMakerDatapoint this)
+      datapointProvider_decodeImpl _ arg = decodeHeld (marketMakerDatapoint this) arg
 
     -- | Publish a fresh market by archiving this contract and creating its
     -- replacement, so a consumer holding the old contract id fails fast.
     choice UpdateMarketMakerQuote : ContractId MarketMakerQuote
       with
         newBid         : Decimal
+          -- ^ The replacement bid.
         newAsk         : Decimal
+          -- ^ The replacement ask.
         newPublishedAt : Time
+          -- ^ When the replacement was produced; later than the current one.
+        newExpiresAt   : Time
+          -- ^ The replacement's expiry, at or after `newPublishedAt`.
       controller oracle
       do
         assertMsg "publication time must increase" (newPublishedAt > publishedAt)
@@ -59,6 +63,34 @@ template MarketMakerQuote
           bid         = newBid
           ask         = newAsk
           publishedAt = newPublishedAt
+          expiresAt   = newExpiresAt
+
+-- | The data point a `MarketMakerQuote` holds: the mid under `price`, with the
+-- bid and ask beside it.
+marketMakerDatapoint : MarketMakerQuote -> DatapointView
+marketMakerDatapoint q = DatapointView with
+  distributor   = q.oracle
+  publishedAt   = q.publishedAt
+  expiresAt     = q.expiresAt
+  schemaVersion = "1.1.0"
+  values        = insertField "assetPair" q.assetPair
+                $ insertField "price"     (mid q.bid q.ask)
+                $ insertField "bid"       q.bid
+                $ insertField "ask"       q.ask
+                  TM.empty
+  metadata      = Metadata with
+    values = TM.fromList [("examplemarketmaker.com/source", "reference-implementation")]
+
+-- | The decode of a contract holding its data point: it takes no encoded
+-- payload, and returns the data point it holds until ledger time passes the
+-- data point's `expiresAt`, the boundary instant included.
+decodeHeld : DatapointView -> DatapointProvider_Decode -> Update DatapointView
+decodeHeld dp arg = do
+  assertMsg "push data point takes no encoded payload"
+    (TM.null arg.encodedDatapoint.encodedValues)
+  now <- getTime
+  assertMsg "data point expired" (now <= dp.expiresAt)
+  pure dp
 
 -- | The mid price of a two-sided market: the arithmetic mean of bid and ask.
 mid : Decimal -> Decimal -> Decimal

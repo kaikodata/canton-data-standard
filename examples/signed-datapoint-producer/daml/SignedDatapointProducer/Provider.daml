@@ -1,0 +1,90 @@
+-- Copyright (c) 2026 Challenger Deep SAS. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | A reference distributor for the pull model. Its entire on-ledger
+-- obligation is one contract: implement `DatapointProvider` on a template it
+-- signs, holding the key its off-ledger signer signs with, and disclose the
+-- contract to its consumers. Data points are signed off-ledger and travel to
+-- the consumer's transaction inside an `EncodedDatapoint`; this provider's
+-- decode authenticates each one and returns the data point it carries.
+--
+-- The encoding and the proof of origin are this distributor's own choices,
+-- made here and nowhere in the standard: the payload is the codecs library's
+-- signed envelope, carried by `DataStandard.Codecs.Encoded`, signed under
+-- `v3-datapoint-hash` and checked with `DataStandard.Codecs.Verify`. Another
+-- distributor may choose differently without any consumer changing its code.
+--
+-- The contract is long-lived and contention-free: a read never archives it,
+-- and one contract authenticates every payload the key signs. This package
+-- needs no `-Wno-crypto-text-is-alpha` flag of its own: calling a library
+-- function that uses the alpha builtins internally is an ordinary call.
+module SignedDatapointProducer.Provider where
+
+import qualified DA.TextMap as TM
+
+import DataStandard.Codecs.Encoded (decodeSignedDataPoint)
+import DataStandard.Codecs.Envelope (v3DataPointHashCodecId)
+import DataStandard.Codecs.Verify (verifyDataPoint)
+import DataStandard.DataPointV1
+import DataStandard.TypesV1 (Metadata(..))
+
+-- | A distributor's pull provider: the party whose signatures it accepts and
+-- the key they verify against. The codec is not a field: this template signs
+-- under `v3-datapoint-hash` only, so a key is never read under a codec its
+-- signer did not sign with.
+--
+-- No observers: a consumer obtains the contract by explicit disclosure and
+-- reads through `DatapointProvider_Decode`.
+template SignedDatapointProvider
+  with
+    distributor : Party
+      -- ^ The distributor; signs and owns the provider, and is the
+      -- `distributor` of every data point it returns.
+    publicKey : Text
+      -- ^ The distributor's hex DER-SPKI secp256k1 public key, against which
+      -- every payload's signature is verified. Nothing binds it to the
+      -- distributor: the signed envelope names no party, so another party can
+      -- hold the same key in a provider of its own (SECURITY.md).
+  where
+    signatory distributor
+
+    interface instance DatapointProvider for SignedDatapointProvider where
+      view = DatapointProviderView with
+        distributor
+        datapoint = None
+      datapointProvider_decodeImpl _ arg = decodeSigned distributor publicKey arg
+
+    -- | Rotate the signing key by archiving this provider and creating its
+    -- replacement. Payloads signed under the old key stop reading the moment
+    -- this contract is archived, because consumers can no longer exercise it.
+    -- How a consumer learns that rotation happened sits outside the standard.
+    choice RotateKey : ContractId SignedDatapointProvider
+      with
+        newPublicKey : Text
+          -- ^ The replacement key, hex DER-SPKI.
+      controller distributor
+      do create this with publicKey = newPublicKey
+
+-- | Authenticate the payload a consumer hands the provider and return its data
+-- point: decode the encoded values strictly, verify the signature against the
+-- contract's key under `v3-datapoint-hash` at the current ledger time, and
+-- return the verified fields with the contract's party as `distributor`. Each
+-- step aborts with the library's own message: the decode's
+-- (`"missing field: <name>"`, `"wrong type for field: <name>"`,
+-- `"unexpected field: <name>"`), then the verification's
+-- (`"published after expiry"`, `"payload expired"`, `"invalid signature"`).
+-- Metadata is not signed, so none is returned.
+decodeSigned : Party -> Text -> DatapointProvider_Decode -> Update DatapointView
+decodeSigned distributor publicKey arg = do
+  now <- getTime
+  (payload, signature) <- either abort pure
+    (decodeSignedDataPoint arg.encodedDatapoint.encodedValues)
+  verified <- either abort pure
+    (verifyDataPoint distributor publicKey v3DataPointHashCodecId now payload signature)
+  pure DatapointView with
+    distributor
+    publishedAt   = verified.publishedAt
+    expiresAt     = verified.expiresAt
+    schemaVersion = verified.schemaVersion
+    values        = verified.values
+    metadata      = Metadata with values = TM.empty

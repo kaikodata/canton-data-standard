@@ -1,5 +1,5 @@
 sdk-version: 3.4.11
-name: distributor-key-consumer-example
+name: signed-datapoint-producer-example
 source: daml
 version: 0.4.0
 dependencies:
@@ -7,7 +7,7 @@ dependencies:
   - daml-stdlib
 data-dependencies:
   - ../../interfaces/canton-data-standard-types-v1/.daml/dist/canton-data-standard-types-v1-0.4.0.dar
-  - ../../interfaces/canton-data-standard-distributor-key-v1/.daml/dist/canton-data-standard-distributor-key-v1-0.3.0.dar
+  - ../../interfaces/canton-data-standard-datapoint-v1/.daml/dist/canton-data-standard-datapoint-v1-0.4.0.dar
   - ../../interfaces/canton-data-standard-codecs/.daml/dist/canton-data-standard-codecs-0.4.0.dar
 build-options:
   - --ghc-option=-Wunused-binds
